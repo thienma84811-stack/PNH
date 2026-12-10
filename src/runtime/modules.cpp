@@ -1434,7 +1434,7 @@ bool register_builtin_module(const std::string& module_path,
         env->define("machine", Value(create_machine_module()), false);
         return true;
     }
-    if (module_path == "tensor" || module_path == "ai.tensor") {
+    if (module_path == "tensor") {
         env->define("tensor", Value(create_tensor_module()), false);
         return true;
     }
