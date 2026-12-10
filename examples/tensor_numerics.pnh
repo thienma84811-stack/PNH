@@ -1,0 +1,17 @@
+# Numerical tensor operations: matrix products, transforms, and reductions.
+use tensor
+features = tensor.from([[1.0, 2.0], [3.0, 4.0]])
+weights = tensor.from([[0.2, -0.1], [0.4, 0.3]])
+product = tensor.matmul(features, weights)
+print("Shape: {tensor.shape(features)}")
+print("Matrix product: {tensor.to_list(product)}")
+print("Sigmoid transform: {tensor.to_list(tensor.sigmoid(product))}")
+print("Row softmax: {tensor.to_list(tensor.softmax(product))}")
+print("Input mean: {tensor.mean(features)}")
+reference_weights = tensor.from([[1.0, 0.0], [1.0, 0.0]])
+print("Row argmax indices: {tensor.argmax(product)}")
+print("Weighted row loss: {tensor.cross_entropy(product, reference_weights)}")
+measured = tensor.from([[1.0, 2.0], [3.0, 4.0]])
+reference = tensor.from([[1.0, 1.0], [2.0, 2.0]])
+print("Mean squared difference: {tensor.mse_loss(measured, reference)}")
+print("Mean absolute difference: {tensor.mae_loss(measured, reference)}")

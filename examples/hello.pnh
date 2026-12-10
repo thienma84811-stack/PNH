@@ -1,0 +1,24 @@
+# Ví dụ 1: Ngôn ngữ độc lập PNH (Black Panther)
+
+const MASCOT = "Black Panther"
+
+def greet(name) as str:
+    return "Chào mừng {name} đến với ngôn ngữ PNH!"
+
+def fibonacci(n: int) as int:
+    if n <= 1:
+        return n
+    return fibonacci(n - 1) + fibonacci(n - 2)
+
+def main():
+    print(greet(MASCOT))
+
+    total = 0
+    for i in 0..6:
+        fib = fibonacci(i)
+        total += fib
+        print("fib({i}) = {fib}")
+
+    print("Tổng dãy Fibonacci: {total}")
+
+main()

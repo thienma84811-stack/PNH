@@ -1,0 +1,24 @@
+# OOP and Managed Pointers
+
+# A class has typed fields and methods. Instances are constructed with one value
+# per field, in declaration order. Instance methods receive `self` automatically.
+class Counter:
+    value: int
+
+    def add(self, amount: int):
+        self.value += amount
+
+    def get(self) as int:
+        return self.value
+
+counter = Counter(5)
+counter.add(3)
+print(counter.get())
+
+# `memory` provides safe heap handles. Handles own their value and never expose
+# raw process addresses. Multiple copies of a handle refer to the same cell.
+use memory
+cell = memory.alloc(42)
+print(memory.read(cell))
+memory.write(cell, 99)
+print(memory.read(cell))

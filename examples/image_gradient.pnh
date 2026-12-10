@@ -1,0 +1,23 @@
+# Render an RGB gradient to a binary PPM image.
+use color
+use image
+use machine
+
+const WIDTH = 320
+const HEIGHT = 180
+let background = color.hex("#14213D")
+let highlight = color.rgb(244, 162, 97)
+var canvas = image.create(WIDTH, HEIGHT, background)
+
+start_ms = machine.clock_ms()
+for y in 0..HEIGHT:
+    for x in 0..WIDTH:
+        horizontal = color.blend(background, highlight, float(x) / float(WIDTH - 1))
+        vertical = color.blend(horizontal, color.rgb(40, 120, 180), float(y) / float(HEIGHT - 1) * 0.35)
+        image.set_pixel(canvas, x, y, vertical)
+elapsed_ms = machine.clock_ms() - start_ms
+
+image.save_ppm(canvas, "build/pnh_gradient.ppm")
+print("Saved build/pnh_gradient.ppm ({WIDTH}x{HEIGHT})")
+print("Accent color: {color.to_hex(highlight)}")
+print("Render time in interpreter: {elapsed_ms} ms")

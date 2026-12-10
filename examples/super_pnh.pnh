@@ -1,0 +1,31 @@
+# PNH Super Demo: Machine + Performance + Numerical Tensors + File System
+
+use machine
+use tensor
+use fs
+
+fast def compute_layer(x, w):
+    # Phép nhân ma trận @ + bias + ReLU
+    return tensor.relu(x @ w + 0.5)
+
+def main():
+    print("=== 1. MACHINE / HARDWARE ===")
+    print("OS: {machine.os()} | Arch: {machine.arch()}")
+    print("CPU Cores: {machine.cpu_cores()} | RAM: {machine.memory_mb()} MB")
+
+    print("=== 2. PERFORMANCE REGION & NUMERICAL TENSORS ===")
+    region tensor_arena:
+        x = tensor.from([[1.0, 2.0], [3.0, -4.0]])
+        w = tensor.ones(2, 2)
+        y = compute_layer(x, w)
+        print("Input:  {x}")
+        print("Output: {y}")
+        print("Sum:    {tensor.sum(y)}")
+
+    print("=== 3. FILE SYSTEM ===")
+    ok = fs.write("build/pnh_demo.txt", "PNH Black Panther Online!")
+    if ok and fs.exists("build/pnh_demo.txt"):
+        content = fs.read("build/pnh_demo.txt")
+        print("File content: {content}")
+
+main()

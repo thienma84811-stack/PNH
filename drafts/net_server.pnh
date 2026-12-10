@@ -1,0 +1,23 @@
+# Ví dụ 2: HTTP & WebSocket Server hiệu năng cao (Định hướng Phase 4)
+
+use net.http
+use net.ws
+
+async func handle_status(req: http.Request) -> http.Response:
+    return http.json({
+        "language": "PNH",
+        "codename": "Black Panther",
+        "status": "online"
+    })
+
+async func handle_chat(socket: ws.Socket):
+    for msg in await socket.messages():
+        await socket.send("Echo: {msg}")
+
+async func main():
+    let app = http.Server()
+    app.get("/status", handle_status)
+    app.ws("/chat", handle_chat)
+
+    print("PNH Server đang chạy tại http://0.0.0.0:8080")
+    await app.listen("0.0.0.0", 8080)

@@ -1,0 +1,212 @@
+# PNH-written recursive-descent parser for arithmetic and condition expressions.
+# Run with: pnh run bootstrap/expression_parser.pnh --interp
+# Grammar (low to high precedence): or, and, not, comparison, addition,
+#          multiplication, unary minus, postfix (call/index/member), primary.
+# This remains a small expression subset, not the full PNH grammar.
+
+# Declare parser state before function bodies so the checker can resolve globals.
+tokens = []
+cursor: int = 0
+
+def is_digit(ch: str) as bool:
+    return ch >= "0" and ch <= "9"
+
+def is_alpha(ch: str) as bool:
+    return (ch >= "a" and ch <= "z") or (ch >= "A" and ch <= "Z") or ch == "_"
+
+def is_identifier(text: str) as bool:
+    if len(text) == 0 or not is_alpha(text[0]):
+        return false
+    i: int = 1
+    while i < len(text):
+        if not is_alpha(text[i]) and not is_digit(text[i]):
+            return false
+        i += 1
+    return true
+
+def scan_expression(text: str):
+    result = []
+    i: int = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch == " " or ch == "\t":
+            i += 1
+            continue
+        if is_digit(ch):
+            number = ""
+            while i < n and is_digit(text[i]):
+                number += text[i]
+                i += 1
+            push(result, number)
+            continue
+        if i + 1 < n:
+            pair = ch + text[i + 1]
+            if pair == "==" or pair == "!=" or pair == "<=" or pair == ">=":
+                push(result, pair)
+                i += 2
+                continue
+        if ch == "+" or ch == "-" or ch == "*" or ch == "/" or ch == "(" or ch == ")" or ch == "[" or ch == "]" or ch == "," or ch == "." or ch == "<" or ch == ">":
+            push(result, ch)
+            i += 1
+            continue
+        if (ch >= "a" and ch <= "z") or (ch >= "A" and ch <= "Z") or ch == "_":
+            name = ""
+            while i < n and ((text[i] >= "a" and text[i] <= "z") or (text[i] >= "A" and text[i] <= "Z") or (text[i] >= "0" and text[i] <= "9") or text[i] == "_"):
+                name += text[i]
+                i += 1
+            push(result, name)
+            continue
+        # '~' cannot begin a valid token, so it safely marks scanner errors.
+        push(result, "~" + ch)
+        i += 1
+    return result
+
+def parse_postfix(node):
+    while cursor < len(tokens):
+        if tokens[cursor] == "(":
+            cursor += 1
+            args = []
+            if cursor < len(tokens) and tokens[cursor] != ")":
+                arg = parse_expression()
+                if arg[0] == "ERROR":
+                    return arg
+                push(args, arg)
+                while cursor < len(tokens) and tokens[cursor] == ",":
+                    cursor += 1
+                    arg = parse_expression()
+                    if arg[0] == "ERROR":
+                        return arg
+                    push(args, arg)
+            if cursor >= len(tokens) or tokens[cursor] != ")":
+                return ["ERROR", "expected ')' after arguments"]
+            cursor += 1
+            node = ["call", node, args]
+            continue
+        if tokens[cursor] == "[":
+            cursor += 1
+            index = parse_expression()
+            if index[0] == "ERROR":
+                return index
+            if cursor >= len(tokens) or tokens[cursor] != "]":
+                return ["ERROR", "expected ']' after index"]
+            cursor += 1
+            node = ["index", node, index]
+            continue
+        if tokens[cursor] == ".":
+            cursor += 1
+            if cursor >= len(tokens):
+                return ["ERROR", "expected member name after '.'"]
+            member = tokens[cursor]
+            if not is_identifier(member):
+                return ["ERROR", "expected member name after '.'"]
+            cursor += 1
+            node = ["member", node, member]
+            continue
+        break
+    return node
+
+def parse_primary():
+    if cursor >= len(tokens):
+        return ["ERROR", "expected a number, name, or '('"]
+    token = tokens[cursor]
+    cursor += 1
+    if token == "(":
+        node = parse_expression()
+        if cursor >= len(tokens) or tokens[cursor] != ")":
+            return ["ERROR", "expected ')' "]
+        cursor += 1
+        return parse_postfix(node)
+    if token == "-":
+        return ["neg", parse_primary()]
+    if token == "+" or token == "*" or token == "/" or token == "==" or token == "!=" or token == "<" or token == ">" or token == "<=" or token == ">=" or token == "and" or token == "or" or token == "not" or token == ")" or token == "]" or token == "," or token == "." or token == "[":
+        return ["ERROR", "unexpected operator " + token]
+    if token[0] == "~":
+        return ["ERROR", token]
+    return parse_postfix(["atom", token])
+
+def parse_term():
+    node = parse_primary()
+    if node[0] == "ERROR":
+        return node
+    while cursor < len(tokens) and (tokens[cursor] == "*" or tokens[cursor] == "/"):
+        op = tokens[cursor]
+        cursor += 1
+        right = parse_primary()
+        if right[0] == "ERROR":
+            return right
+        node = [op, node, right]
+    return node
+
+def parse_additive():
+    node = parse_term()
+    if node[0] == "ERROR":
+        return node
+    while cursor < len(tokens) and (tokens[cursor] == "+" or tokens[cursor] == "-"):
+        op = tokens[cursor]
+        cursor += 1
+        right = parse_term()
+        if right[0] == "ERROR":
+            return right
+        node = [op, node, right]
+    return node
+
+def parse_comparison():
+    node = parse_additive()
+    if node[0] == "ERROR":
+        return node
+    while cursor < len(tokens) and (tokens[cursor] == "==" or tokens[cursor] == "!=" or tokens[cursor] == "<" or tokens[cursor] == ">" or tokens[cursor] == "<=" or tokens[cursor] == ">="):
+        op = tokens[cursor]
+        cursor += 1
+        right = parse_additive()
+        if right[0] == "ERROR":
+            return right
+        node = [op, node, right]
+    return node
+
+def parse_not():
+    if cursor < len(tokens) and tokens[cursor] == "not":
+        cursor += 1
+        operand = parse_not()
+        if operand[0] == "ERROR":
+            return operand
+        return ["not", operand]
+    return parse_comparison()
+
+def parse_and():
+    node = parse_not()
+    if node[0] == "ERROR":
+        return node
+    while cursor < len(tokens) and tokens[cursor] == "and":
+        cursor += 1
+        right = parse_not()
+        if right[0] == "ERROR":
+            return right
+        node = ["and", node, right]
+    return node
+
+def parse_expression():
+    node = parse_and()
+    if node[0] == "ERROR":
+        return node
+    while cursor < len(tokens) and tokens[cursor] == "or":
+        cursor += 1
+        right = parse_and()
+        if right[0] == "ERROR":
+            return right
+        node = ["or", node, right]
+    return node
+
+while true:
+    text = input("Expression (blank or 'exit' to quit): ")
+    if text == "" or text == "exit":
+        break
+    tokens = scan_expression(text)
+    cursor = 0
+    ast = parse_expression()
+    if ast[0] == "ERROR":
+        print("ERROR: {ast[1]}")
+    elif cursor < len(tokens):
+        print("ERROR: unexpected token {tokens[cursor]}")
+    else:
+        print("AST: {ast}")

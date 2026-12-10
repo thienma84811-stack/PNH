@@ -1,0 +1,12 @@
+# Known Issues
+
+- **ENV-001:** Python (`python.exe`) on the host machine is currently a Windows Store alias and not an installed Python runtime. Does not block Phase 1–4 (which are built in C++20 using MSYS2 `g++ 16.2.0`), but will need a real Python installation when building the Python FFI bridge in later phases.
+- **ENV-002:** The supported build path is the PowerShell `build.ps1` script with `g++` on `PATH`; no Makefile or CMake project is included.
+- **IMG-001:** The `color` and `image` drawing modules are interpreter-only and support RGB plus binary PPM output; PNG/JPEG codecs, alpha, fonts, and VM support are not implemented. Drawing, crop, resize, and composition APIs added after the historical report have not been verified by that report.
+- **VM-001:** VM map keys currently stringify, and map member access is not included in VM support. A VM preflight scan checks opcode widths, constant references, local slots, control-flow boundaries, stack underflow, and stack-height consistency at branch merges. Execution has configurable defaults of 10 million instructions, 1 million stack values, and 1,024 call frames. The latest build, existing suite, and algorithm/cycle smoke runs pass, but these new guards lack dedicated boundary tests. There is no total heap-memory budget, so do not execute untrusted files.
+- **VM-002:** `.pnhc` currently writes native-endian integer/floating values, so cross-endian portability is not guaranteed. The format has v1/v2 read support but no published stable ABI guarantee.
+- **LANG-001:** Interpreter-only OOP, image, math, string, memory, and host modules do not all have VM parity. The type checker validates direct calls to declared functions, but member calls and builtin/module signatures remain partial.
+- **LANG-002:** Runtime display of cyclic lists, maps, and class instances now detects recursion and truncates excessive nesting. The runtimes still use shared ownership without cycle collection, so programs that create reference cycles can retain memory until process exit.
+- **NET-001:** `web.get` is limited to numeric IPv4, plain HTTP, and a 16 MiB response cap; chunked transfer decoding, DNS, TLS, and keep-alive are not implemented. `web.serve_once` handles one loopback client synchronously.
+- **CPU-001:** Large `tensor.matmul` uses row workers and AVX2/FMA dispatch when available, with AVX2/scalar fallbacks. The measured speedup applies to the specific microbenchmark in `TEST_REPORT.md`; it is not a general cross-language ranking.
+

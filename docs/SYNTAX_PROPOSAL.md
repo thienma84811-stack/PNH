@@ -1,0 +1,49 @@
+# Đặc tả Cú pháp PNH (Black Panther) — v0.4 draft
+
+> **Trạng thái:** Bản nháp cập nhật. Compiler và runtime hiện được viết bằng C++20; không phải mọi tính năng đều được hỗ trợ trên bytecode VM.
+
+## 1. Khai báo biến & hằng số
+```pnh
+# Tương thích với kiểu gán cũ: tự khai báo biến mutable và suy luận kiểu
+name = "Black Panther"
+count = 0
+count += 1
+
+# Hằng số bất biến
+const VERSION = 1.0
+
+# Khai báo tường minh, suy luận kiểu từ giá trị khởi tạo
+let app_name = "Black Panther"  # bất biến
+var request_count = 0           # có thể gán lại
+
+# Có thể ghi kiểu tường minh cho let và var
+let max_clients: int = 128
+var active_clients: int = 0
+
+# Dạng khai báo có kiểu cũ vẫn được giữ và mặc định mutable
+port: int = 8080
+```
+
+`let` không cho phép gán lại tên biến sau khi khai báo; `var` cho phép gán lại. Cả hai yêu cầu giá trị khởi tạo. `const` vẫn là dạng khai báo hằng hiện có. Gán tên lần đầu không có từ khóa như `count = 0` tiếp tục được hỗ trợ để tương thích với các ví dụ cũ.
+
+## 2. Kiểu khai báo khác
+
+```pnh
+def double(value: int) as int => value * 2
+
+struct Point:
+    x: float
+    y: float
+
+class Counter:
+    value: int
+    def increment(self):
+        self.value += 1
+```
+
+Hỗ trợ lớp hiện còn giới hạn theo interpreter; không suy ra rằng mọi cú pháp lớp đều biên dịch được sang `.pnhc`.
+
+## 3. Biên dịch & Thực thi
+- Chạy trực tiếp: `pnh run examples/hello.pnh`
+- Biên dịch ra bytecode nhị phân `.pnhc`: `pnh build examples/hello.pnh`
+- Chạy file `.pnhc`: `pnh run build/hello.pnhc`

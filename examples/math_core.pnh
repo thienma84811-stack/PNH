@@ -1,0 +1,8 @@
+# PNH core math module: numeric functions, constants, and safe domain checks.
+use math
+radius = 5.0
+area = math.pi * math.pow(radius, 2)
+print("Circle area: {area}")
+print("Root of area: {math.sqrt(area)}")
+print("Rounded area: {math.round(area)}")
+print("Bounded output: {math.clamp(area, 0, 50)}")

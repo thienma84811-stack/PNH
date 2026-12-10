@@ -1,0 +1,21 @@
+# Small VM benchmark kept below the default 10-million-instruction budget.
+
+def fib(n: int) as int:
+    if n <= 1:
+        return n
+    return fib(n - 1) + fib(n - 2)
+
+def main():
+    t0 = clock_ms()
+    f = fib(20)
+    t1 = clock_ms()
+
+    sum: int = 0
+    for i in 0..500000:
+        sum += i
+    t2 = clock_ms()
+
+    print("fib(20) = {f} | time = {t1 - t0} ms")
+    print("loop(500K) = {sum} | time = {t2 - t1} ms")
+
+main()

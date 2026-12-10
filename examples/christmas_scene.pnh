@@ -1,0 +1,59 @@
+# Draw a small Christmas scene with named colors and reusable dimensions.
+use color
+use image
+use machine
+
+const WIDTH = 360
+const HEIGHT = 260
+
+let sky = color.hex("#102A43")
+let snow = color.hex("#F0F4F8")
+let ground = color.hex("#D9EAF5")
+let wall = color.hex("#D9825B")
+let roof = color.hex("#7B2D26")
+let wood = color.hex("#5C3A2E")
+let glass = color.hex("#9BE7FF")
+let pine_dark = color.hex("#146B45")
+let pine_mid = color.hex("#1D8A5B")
+let gold = color.hex("#FFD166")
+let red = color.hex("#EF476F")
+let blue = color.hex("#4CC9F0")
+
+var canvas = image.create(WIDTH, HEIGHT, sky)
+let started_ms = machine.clock_ms()
+
+image.fill_rect(canvas, 0, 210, WIDTH, 50, ground)
+image.fill_rect(canvas, 48, 112, 150, 98, wall)
+image.fill_triangle(canvas, 32, 116, 123, 48, 214, 116, roof)
+image.fill_rect(canvas, 105, 155, 36, 55, wood)
+image.fill_circle(canvas, 133, 184, 2, gold)
+image.fill_rect(canvas, 65, 132, 32, 28, glass)
+image.fill_rect(canvas, 151, 132, 32, 28, glass)
+image.draw_line(canvas, 81, 132, 81, 160, snow)
+image.draw_line(canvas, 65, 146, 97, 146, snow)
+image.draw_line(canvas, 167, 132, 167, 160, snow)
+image.draw_line(canvas, 151, 146, 183, 146, snow)
+
+image.fill_rect(canvas, 263, 174, 18, 36, wood)
+image.fill_triangle(canvas, 272, 53, 222, 125, 322, 125, pine_dark)
+image.fill_triangle(canvas, 272, 82, 212, 158, 332, 158, pine_mid)
+image.fill_triangle(canvas, 272, 115, 202, 190, 342, 190, pine_dark)
+image.fill_circle(canvas, 272, 52, 9, gold)
+image.fill_circle(canvas, 250, 128, 5, red)
+image.fill_circle(canvas, 291, 137, 5, blue)
+image.fill_circle(canvas, 268, 158, 5, gold)
+image.fill_circle(canvas, 235, 169, 5, red)
+image.fill_circle(canvas, 307, 172, 5, gold)
+
+image.draw_line(canvas, 38, 45, 50, 45, snow)
+image.draw_line(canvas, 44, 39, 44, 51, snow)
+image.draw_line(canvas, 188, 48, 200, 48, snow)
+image.draw_line(canvas, 194, 42, 194, 54, snow)
+image.fill_circle(canvas, 224, 76, 2, snow)
+image.fill_circle(canvas, 73, 73, 2, snow)
+image.fill_circle(canvas, 328, 38, 2, snow)
+
+let elapsed_ms = machine.clock_ms() - started_ms
+image.save_ppm(canvas, "build/christmas_scene.ppm")
+print("Saved build/christmas_scene.ppm ({WIDTH}x{HEIGHT})")
+print("Render time in interpreter: {elapsed_ms} ms")

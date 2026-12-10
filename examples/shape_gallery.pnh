@@ -1,0 +1,44 @@
+# A reusable drawing canvas: change the variables to make different pictures.
+use color
+use image
+
+const WIDTH = 320
+const HEIGHT = 220
+
+let background = color.hex("#101820")
+let white = color.hex("#F2F2F2")
+let cyan = color.hex("#00C2D1")
+let orange = color.hex("#F28C28")
+let pink = color.hex("#E94F9B")
+let purple = color.hex("#775DA6")
+let lime = color.hex("#A7C957")
+let gold = color.hex("#FFD166")
+
+let box_x = 24
+let box_y = 32
+let box_width = 72
+let box_height = 54
+let circle_x = 160
+let circle_y = 60
+let circle_radius = 30
+
+var canvas = image.create(WIDTH, HEIGHT, background)
+
+# Mix and match rectangles, triangles, circles, and lines.
+image.fill_rect(canvas, box_x, box_y, box_width, box_height, cyan)
+image.fill_triangle(canvas, 124, 92, 160, 24, 196, 92, orange)
+image.fill_circle(canvas, circle_x, circle_y, circle_radius, pink)
+image.fill_rect(canvas, 230, 34, 60, 60, purple)
+image.draw_line(canvas, 24, 122, 296, 122, white)
+image.fill_triangle(canvas, 34, 190, 74, 132, 114, 190, cyan)
+image.fill_circle(canvas, 160, 162, 28, orange)
+image.fill_rect(canvas, 218, 142, 72, 48, pink)
+image.draw_line(canvas, 218, 142, 290, 190, white)
+image.draw_line(canvas, 290, 142, 218, 190, white)
+image.outline_rect(canvas, 18, 26, 84, 66, 3, white)
+image.outline_circle(canvas, 160, 60, 38, 4, lime)
+image.outline_circle(canvas, 160, 162, 38, 3, white)
+image.fill_polygon(canvas, [[252, 100], [259, 116], [276, 117], [263, 128], [267, 145], [252, 136], [237, 145], [241, 128], [228, 117], [245, 116]], gold)
+
+image.save_ppm(canvas, "build/shape_gallery.ppm")
+print("Saved build/shape_gallery.ppm ({WIDTH}x{HEIGHT})")

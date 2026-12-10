@@ -1,0 +1,11 @@
+# Map literals and indexing on the bytecode VM.
+profile = {"name": "Linh", "level": 1}
+print(profile["name"])
+
+profile["level"] = 2
+print(profile["level"])
+print(profile)
+print(len(profile))
+
+values = [10, 20, 30]
+print(values[1])

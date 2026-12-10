@@ -1,0 +1,10 @@
+# Explicit variable declarations: let is immutable, var is mutable.
+const VERSION: str = "0.4.0-alpha"
+let service_name: str = "PNH"
+let max_connections = 128
+var completed_requests: int = 0
+
+def next_count(current: int) as int => current + 1
+
+completed_requests = next_count(completed_requests)
+print("{service_name} {VERSION}: {completed_requests}/{max_connections} requests")

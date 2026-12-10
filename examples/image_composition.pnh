@@ -1,0 +1,28 @@
+# Make image parts reusable: draw, crop, resize, then place on a canvas.
+use color
+use image
+
+const TILE_SIZE = 64
+let night = color.hex("#14213D")
+let cream = color.hex("#FCA311")
+let coral = color.hex("#E76F51")
+let mint = color.hex("#2A9D8F")
+
+var tile = image.create(TILE_SIZE, TILE_SIZE, night)
+image.fill_circle(tile, 32, 32, 24, cream)
+image.fill_polygon(tile, [[32, 8], [39, 25], [57, 26], [43, 38], [48, 56], [32, 45], [16, 56], [21, 38], [7, 26], [25, 25]], coral)
+image.draw_line(tile, 12, 32, 52, 32, mint)
+
+# Crop a reusable piece and make a larger pixel-art version.
+let icon = image.crop(tile, 8, 8, 48, 48)
+let large_icon = image.resize_nearest(icon, 96, 96)
+
+var canvas = image.create(320, 200, color.hex("#0B132B"))
+image.blit(canvas, tile, 20, 24)
+image.blit(canvas, large_icon, 112, 42)
+image.blit(canvas, icon, 252, 74)
+# Blitting clips the part that falls beyond the destination's edge.
+image.blit(canvas, icon, -16, 156)
+
+image.save_ppm(canvas, "build/image_composition.ppm")
+print("Saved build/image_composition.ppm")

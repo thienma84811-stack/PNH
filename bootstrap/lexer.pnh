@@ -1,0 +1,145 @@
+# Bootstrap lexer: the scanner is written in PNH, not C++.
+# Run with: pnh run bootstrap/lexer.pnh --interp
+
+use fs
+
+class Token:
+    kind: str
+    text: str
+    line: int
+
+def is_digit(ch: str) as bool:
+    return ch >= "0" and ch <= "9"
+
+def is_alpha(ch: str) as bool:
+    return (ch >= "a" and ch <= "z") or (ch >= "A" and ch <= "Z") or ch == "_"
+
+def is_ident_continue(ch: str) as bool:
+    return is_alpha(ch) or is_digit(ch)
+
+def is_keyword(word: str) as bool:
+    keywords = ["const", "let", "var", "def", "as", "class", "struct", "trait", "if", "elif", "else", "for", "in", "while", "return", "break", "continue", "and", "or", "not", "true", "false", "none", "use", "region", "fast", "async", "await", "try", "catch"]
+    for keyword in keywords:
+        if keyword == word:
+            return true
+    return false
+
+def tokenize(source: str):
+    tokens = []
+    i: int = 0
+    line: int = 1
+    indent: int = 0
+    line_start: bool = true
+    n = len(source)
+
+    while i < n:
+        if line_start:
+            spaces: int = 0
+            while i < n and source[i] == " ":
+                spaces += 1
+                i += 1
+            if i < n and source[i] != "\n" and source[i] != "#":
+                if spaces % 4 != 0:
+                    push(tokens, Token("ERROR", "indent must use multiples of 4 spaces", line))
+                while indent < spaces:
+                    indent += 4
+                    push(tokens, Token("INDENT", "", line))
+                while indent > spaces:
+                    indent -= 4
+                    push(tokens, Token("DEDENT", "", line))
+            line_start = false
+            if i >= n:
+                break
+
+        ch = source[i]
+        if ch == " " or ch == "\t" or ch == "\r":
+            i += 1
+            continue
+        if ch == "#":
+            while i < n and source[i] != "\n":
+                i += 1
+            continue
+        if ch == "\n":
+            push(tokens, Token("NEWLINE", "", line))
+            line += 1
+            i += 1
+            line_start = true
+            continue
+
+        if is_alpha(ch):
+            word = ""
+            while i < n and is_ident_continue(source[i]):
+                word += source[i]
+                i += 1
+            kind = "IDENT"
+            if is_keyword(word):
+                kind = "KEYWORD"
+            push(tokens, Token(kind, word, line))
+            continue
+
+        if is_digit(ch):
+            number = ""
+            while i < n and is_digit(source[i]):
+                number += source[i]
+                i += 1
+            if i + 1 < n and source[i] == "." and source[i + 1] != ".":
+                number += source[i]
+                i += 1
+                while i < n and is_digit(source[i]):
+                    number += source[i]
+                    i += 1
+            push(tokens, Token("NUMBER", number, line))
+            continue
+        if ch == "\"":
+            i += 1
+            value = ""
+            closed = false
+            while i < n and source[i] != "\n":
+                if source[i] == "\"":
+                    closed = true
+                    i += 1
+                    break
+                if source[i] == "\\" and i + 1 < n:
+                    i += 1
+                    escaped = source[i]
+                    if escaped == "n":
+                        value += "\n"
+                    elif escaped == "t":
+                        value += "\t"
+                    else:
+                        value += escaped
+                    i += 1
+                    continue
+                value += source[i]
+                i += 1
+            if closed:
+                push(tokens, Token("STRING", value, line))
+            else:
+                push(tokens, Token("ERROR", "unterminated string", line))
+            continue
+
+        if i + 1 < n:
+            pair = source[i] + source[i + 1]
+            if pair == "==" or pair == "!=" or pair == "<=" or pair == ">=" or pair == "=>" or pair == "->" or pair == "+=" or pair == "-=" or pair == "*=" or pair == "/=" or pair == "..":
+                push(tokens, Token("OP", pair, line))
+                i += 2
+                continue
+
+        if ch == "+" or ch == "-" or ch == "*" or ch == "/" or ch == "%" or ch == "=" or ch == "<" or ch == ">" or ch == "@" or ch == ".":
+            push(tokens, Token("OP", ch, line))
+        elif ch == ":" or ch == "," or ch == "(" or ch == ")" or ch == "[" or ch == "]" or ch == "{" or ch == "}":
+            push(tokens, Token("PUNCT", ch, line))
+        else:
+            push(tokens, Token("ERROR", ch, line))
+        i += 1
+
+    while indent > 0:
+        indent -= 4
+        push(tokens, Token("DEDENT", "", line))
+    push(tokens, Token("EOF", "", line))
+    return tokens
+
+path = input("PNH source file to tokenize: ")
+source = fs.read(path)
+for token in tokenize(source):
+    print("{token.line}: {token.kind} {token.text}")

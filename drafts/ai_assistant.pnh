@@ -1,0 +1,19 @@
+# Ví dụ 3: Xử lý Tensor & Tích hợp AI (Định hướng Phase 5)
+
+use ai.tensor
+use ai.model
+
+func main():
+    # Phép toán Tensor tăng tốc GPU nếu có
+    let x = tensor.from([[1.0, 2.0], [3.0, 4.0]], device: "auto")
+    let w = tensor.ones([2, 2], device: "auto")
+    let y = x @ w + 0.5
+    print("Kết quả Tensor: {y}")
+
+    # Tích hợp mô hình AI bên ngoài
+    try:
+        let llm = model.connect("gemini-pro")
+        let reply = llm.ask("Tóm tắt kiến trúc mạng PNH trong 2 câu.")
+        print("AI trả lời: {reply}")
+    catch err:
+        print("Không kết nối được AI: {err}")

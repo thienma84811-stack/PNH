@@ -1,0 +1,11 @@
+use machine
+use tensor
+a = tensor.ones(384, 384)
+b = tensor.ones(384, 384)
+total = 0
+started = machine.clock_ms()
+for rep in 0..4:
+    c = tensor.matmul(a, b)
+    total += tensor.mean(c)
+elapsed = machine.clock_ms() - started
+print("matmul_mean_total={total} elapsed_ms={elapsed}")

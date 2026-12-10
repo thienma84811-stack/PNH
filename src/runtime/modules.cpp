@@ -1,0 +1,1468 @@
+#include "modules.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cctype>
+#include <cmath>
+#include <chrono>
+#include <cstddef>
+#include <cstdlib>
+#include <fstream>
+#include <functional>
+#include <iomanip>
+#include <limits>
+#include <sstream>
+#include <stdexcept>
+#include <thread>
+#include <utility>
+
+#if (defined(__x86_64__) || defined(__i386__)) && (defined(__GNUC__) || defined(__clang__))
+#include <immintrin.h>
+#define PNH_HAS_X86_AVX2_DISPATCH 1
+#else
+#define PNH_HAS_X86_AVX2_DISPATCH 0
+#endif
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <windows.h>
+#endif
+
+namespace pnh {
+
+namespace {
+
+double val_as_double(const Value& v) {
+    if (v.is_int()) return static_cast<double>(std::get<int64_t>(v.data));
+    if (v.is_float()) return std::get<double>(v.data);
+    throw std::runtime_error("Expected numeric value.");
+}
+
+#if PNH_HAS_X86_AVX2_DISPATCH
+bool host_has_avx2() {
+    static const bool available = []() {
+        __builtin_cpu_init();
+        return __builtin_cpu_supports("avx2");
+    }();
+    return available;
+}
+
+bool host_has_fma() {
+    static const bool available = []() {
+        __builtin_cpu_init();
+        return __builtin_cpu_supports("fma");
+    }();
+    return available;
+}
+
+using MatmulRowKernel = void (*)(double*, const double*, double, size_t);
+
+__attribute__((target("avx2")))
+void matmul_accumulate_avx2(double* out, const double* rhs, double lhs, size_t count) {
+    const __m256d vlhs = _mm256_set1_pd(lhs);
+    size_t j = 0;
+    for (; j + 4 <= count; j += 4) {
+        const __m256d vo = _mm256_loadu_pd(out + j);
+        const __m256d vr = _mm256_loadu_pd(rhs + j);
+        _mm256_storeu_pd(out + j, _mm256_add_pd(vo, _mm256_mul_pd(vlhs, vr)));
+    }
+    for (; j < count; ++j) out[j] += lhs * rhs[j];
+}
+
+__attribute__((target("avx2,fma")))
+void matmul_accumulate_fma(double* out, const double* rhs, double lhs, size_t count) {
+    const __m256d vlhs = _mm256_set1_pd(lhs);
+    size_t j = 0;
+    for (; j + 4 <= count; j += 4) {
+        const __m256d vo = _mm256_loadu_pd(out + j);
+        const __m256d vr = _mm256_loadu_pd(rhs + j);
+        _mm256_storeu_pd(out + j, _mm256_fmadd_pd(vlhs, vr, vo));
+    }
+    for (; j < count; ++j) out[j] += lhs * rhs[j];
+}
+
+void matmul_accumulate_scalar(double* out, const double* rhs, double lhs, size_t count) {
+    for (size_t j = 0; j < count; ++j) out[j] += lhs * rhs[j];
+}
+
+MatmulRowKernel matmul_row_kernel() {
+    if (host_has_avx2() && host_has_fma()) return matmul_accumulate_fma;
+    if (host_has_avx2()) return matmul_accumulate_avx2;
+    return matmul_accumulate_scalar;
+}
+
+__attribute__((target("avx2")))
+void vector_add_avx2(const double* a, const double* b, double* out, size_t count) {
+    size_t i = 0;
+    for (; i + 4 <= count; i += 4) {
+        const __m256d va = _mm256_loadu_pd(a + i);
+        const __m256d vb = _mm256_loadu_pd(b + i);
+        _mm256_storeu_pd(out + i, _mm256_add_pd(va, vb));
+    }
+    for (; i < count; ++i) out[i] = a[i] + b[i];
+}
+
+__attribute__((target("avx2")))
+void vector_mul_avx2(const double* a, const double* b, double* out, size_t count) {
+    size_t i = 0;
+    for (; i + 4 <= count; i += 4) {
+        const __m256d va = _mm256_loadu_pd(a + i);
+        const __m256d vb = _mm256_loadu_pd(b + i);
+        _mm256_storeu_pd(out + i, _mm256_mul_pd(va, vb));
+    }
+    for (; i < count; ++i) out[i] = a[i] * b[i];
+}
+__attribute__((target("avx2")))
+double dot_avx2(const double* a, const double* b, size_t count) {
+    __m256d acc = _mm256_setzero_pd();
+    size_t i = 0;
+    for (; i + 4 <= count; i += 4) {
+        const __m256d va = _mm256_loadu_pd(a + i);
+        const __m256d vb = _mm256_loadu_pd(b + i);
+        acc = _mm256_add_pd(acc, _mm256_mul_pd(va, vb));
+    }
+    alignas(32) double lanes[4];
+    _mm256_store_pd(lanes, acc);
+    double result = lanes[0] + lanes[1] + lanes[2] + lanes[3];
+    for (; i < count; ++i) result += a[i] * b[i];
+    return result;
+}
+#else
+bool host_has_avx2() { return false; }
+bool host_has_fma() { return false; }
+using MatmulRowKernel = void (*)(double*, const double*, double, size_t);
+void matmul_accumulate_scalar(double* out, const double* rhs, double lhs, size_t count) {
+    for (size_t j = 0; j < count; ++j) out[j] += lhs * rhs[j];
+}
+MatmulRowKernel matmul_row_kernel() { return matmul_accumulate_scalar; }
+void vector_mul_avx2(const double* a, const double* b, double* out, size_t count) {
+    for (size_t i = 0; i < count; ++i) out[i] = a[i] * b[i];
+}
+void vector_add_avx2(const double* a, const double* b, double* out, size_t count) {
+    for (size_t i = 0; i < count; ++i) out[i] = a[i] + b[i];
+}
+double dot_avx2(const double* a, const double* b, size_t count) {
+    double result = 0.0;
+    for (size_t i = 0; i < count; ++i) result += a[i] * b[i];
+    return result;
+}
+#endif
+
+#ifdef _WIN32
+struct WsaInitGuard {
+    WsaInitGuard() {
+        WSADATA wsa{};
+        WSAStartup(MAKEWORD(2, 2), &wsa);
+    }
+    ~WsaInitGuard() { WSACleanup(); }
+};
+
+void ensure_wsa() {
+    static WsaInitGuard guard;
+}
+
+bool socket_send_all(SOCKET socket, const char* data, size_t size) {
+    size_t sent = 0;
+    while (sent < size) {
+        const size_t remaining = size - sent;
+        const int chunk = static_cast<int>(std::min(remaining, static_cast<size_t>(std::numeric_limits<int>::max())));
+        const int result = send(socket, data + sent, chunk, 0);
+        if (result == SOCKET_ERROR || result == 0) return false;
+        sent += static_cast<size_t>(result);
+    }
+    return true;
+}
+#endif
+
+MapPtr create_machine_module() {
+    auto m = std::make_shared<std::unordered_map<std::string, Value>>();
+
+    const auto numeric_value = [](const Value& value, const char* function_name) -> double {
+        if (value.is_int()) return static_cast<double>(std::get<int64_t>(value.data));
+        if (value.is_float()) return std::get<double>(value.data);
+        throw std::runtime_error(std::string("machine.") + function_name + "() expects lists of numbers.");
+    };
+
+    (*m)["cpu_cores"] = Value(NativeFn([](const std::vector<Value>&, const SourceLocation&) -> Value {
+        unsigned int n = std::thread::hardware_concurrency();
+        return Value(static_cast<int64_t>(n == 0 ? 1 : n));
+    }));
+
+    (*m)["simd_backend"] = Value(NativeFn([](const std::vector<Value>& args, const SourceLocation&) -> Value {
+        if (!args.empty()) throw std::runtime_error("machine.simd_backend() takes no arguments.");
+        return Value(std::string(host_has_avx2() ? "avx2" : "scalar"));
+    }));
+
+    (*m)["parallel_sum"] = Value(NativeFn([numeric_value](const std::vector<Value>& args, const SourceLocation&) -> Value {
+        if (args.empty() || args.size() > 2 || !std::holds_alternative<ListPtr>(args[0].data)) {
+            throw std::runtime_error("machine.parallel_sum(values, workers=0) expects a numeric list and optional worker count.");
+        }
+        const auto& values = *std::get<ListPtr>(args[0].data);
+
+        unsigned int available = std::thread::hardware_concurrency();
+        if (available == 0) available = 1;
+        size_t worker_count = available;
+        if (args.size() == 2) {
+            if (!args[1].is_int() || std::get<int64_t>(args[1].data) < 0 || std::get<int64_t>(args[1].data) > 256) {
+                throw std::runtime_error("machine.parallel_sum() worker count must be an integer from 0 to 256.");
+            }
+            if (std::get<int64_t>(args[1].data) > 0) worker_count = static_cast<size_t>(std::get<int64_t>(args[1].data));
+        }
+        if (values.empty()) return Value(0.0);
+
+        // Thread startup dominates small inputs; keep this common case allocation-free and sequential.
+        constexpr size_t parallel_threshold = 1024;
+        if (values.size() <= parallel_threshold) {
+            double total = 0.0;
+            for (const auto& value : values) total += numeric_value(value, "parallel_sum");
+            return Value(total);
+        }
+        worker_count = std::min(worker_count, values.size());
+
+        // Validate before launching workers so invalid input cannot leave partial work running.
+        for (const auto& value : values) (void)numeric_value(value, "parallel_sum");
+
+        std::vector<double> partials(worker_count, 0.0);
+        std::vector<std::jthread> workers;
+        workers.reserve(worker_count);
+        for (size_t worker = 0; worker < worker_count; ++worker) {
+            const size_t begin = values.size() * worker / worker_count;
+            const size_t end = values.size() * (worker + 1) / worker_count;
+            workers.emplace_back([&, worker, begin, end]() {
+                double sum = 0.0;
+                for (size_t i = begin; i < end; ++i) sum += numeric_value(values[i], "parallel_sum");
+                partials[worker] = sum;
+            });
+        }
+        workers.clear(); // jthread destructors join before partial results are read.
+        double total = 0.0;
+        for (double partial : partials) total += partial;
+        return Value(total);
+    }));
+
+    (*m)["vector_add"] = Value(NativeFn([numeric_value](const std::vector<Value>& args, const SourceLocation&) -> Value {
+        if (args.size() != 2 || !std::holds_alternative<ListPtr>(args[0].data) || !std::holds_alternative<ListPtr>(args[1].data))
+            throw std::runtime_error("machine.vector_add(a, b) expects two numeric lists.");
+        const auto& a = *std::get<ListPtr>(args[0].data);
+        const auto& b = *std::get<ListPtr>(args[1].data);
+        if (a.size() != b.size()) throw std::runtime_error("machine.vector_add() lists must have the same length.");
+        std::vector<double> left(a.size()), right(b.size()), sums(a.size());
+        for (size_t i = 0; i < a.size(); ++i) {
+            left[i] = numeric_value(a[i], "vector_add");
+            right[i] = numeric_value(b[i], "vector_add");
+        }
+        if (host_has_avx2()) vector_add_avx2(left.data(), right.data(), sums.data(), sums.size());
+        else for (size_t i = 0; i < left.size(); ++i) sums[i] = left[i] + right[i];
+        auto result = std::make_shared<std::vector<Value>>();
+        result->reserve(sums.size());
+        for (double value : sums) result->emplace_back(value);
+        return Value(std::move(result));
+    }));
+
+    (*m)["vector_mul"] = Value(NativeFn([numeric_value](const std::vector<Value>& args, const SourceLocation&) -> Value {
+        if (args.size() != 2 || !std::holds_alternative<ListPtr>(args[0].data) || !std::holds_alternative<ListPtr>(args[1].data))
+            throw std::runtime_error("machine.vector_mul(a, b) expects two numeric lists.");
+        const auto& a = *std::get<ListPtr>(args[0].data);
+        const auto& b = *std::get<ListPtr>(args[1].data);
+        if (a.size() != b.size()) throw std::runtime_error("machine.vector_mul() lists must have the same length.");
+        std::vector<double> left(a.size()), right(a.size()), products(a.size());
+        for (size_t i = 0; i < a.size(); ++i) {
+            left[i] = numeric_value(a[i], "vector_mul");
+            right[i] = numeric_value(b[i], "vector_mul");
+        }
+        if (host_has_avx2()) vector_mul_avx2(left.data(), right.data(), products.data(), products.size());
+        else for (size_t i = 0; i < left.size(); ++i) products[i] = left[i] * right[i];
+        auto result = std::make_shared<std::vector<Value>>();
+        result->reserve(products.size());
+        for (double value : products) result->emplace_back(value);
+        return Value(std::move(result));
+    }));    (*m)["dot"] = Value(NativeFn([numeric_value](const std::vector<Value>& args, const SourceLocation&) -> Value {
+        if (args.size() != 2 || !std::holds_alternative<ListPtr>(args[0].data) || !std::holds_alternative<ListPtr>(args[1].data)) {
+            throw std::runtime_error("machine.dot(a, b) expects two numeric lists.");
+        }
+        const auto& a = *std::get<ListPtr>(args[0].data);
+        const auto& b = *std::get<ListPtr>(args[1].data);
+        if (a.size() != b.size()) throw std::runtime_error("machine.dot() lists must have the same length.");
+        std::vector<double> left(a.size());
+        std::vector<double> right(b.size());
+        for (size_t i = 0; i < a.size(); ++i) {
+            left[i] = numeric_value(a[i], "dot");
+            right[i] = numeric_value(b[i], "dot");
+        }
+        if (host_has_avx2()) return Value(dot_avx2(left.data(), right.data(), left.size()));
+        double result = 0.0;
+        for (size_t i = 0; i < left.size(); ++i) result += left[i] * right[i];
+        return Value(result);
+    }));
+
+    (*m)["os"] = Value(NativeFn([](const std::vector<Value>&, const SourceLocation&) -> Value {
+#ifdef _WIN32
+        return Value(std::string("Windows"));
+#elif defined(__APPLE__)
+        return Value(std::string("macOS"));
+#else
+        return Value(std::string("Linux"));
+#endif
+    }));
+
+    (*m)["arch"] = Value(NativeFn([](const std::vector<Value>&, const SourceLocation&) -> Value {
+#if defined(__x86_64__) || defined(_M_X64)
+        return Value(std::string("x86_64"));
+#elif defined(__aarch64__) || defined(_M_ARM64)
+        return Value(std::string("arm64"));
+#else
+        return Value(std::string("unknown"));
+#endif
+    }));
+
+    (*m)["memory_mb"] = Value(NativeFn([](const std::vector<Value>&, const SourceLocation&) -> Value {
+#ifdef _WIN32
+        MEMORYSTATUSEX st{};
+        st.dwLength = sizeof(st);
+        if (GlobalMemoryStatusEx(&st)) {
+            return Value(static_cast<int64_t>(st.ullTotalPhys / (1024ULL * 1024ULL)));
+        }
+#endif
+        return Value(int64_t{0});
+    }));
+
+    (*m)["clock_ms"] = Value(NativeFn([](const std::vector<Value>&, const SourceLocation&) -> Value {
+        auto now = std::chrono::steady_clock::now().time_since_epoch();
+        return Value(std::chrono::duration<double, std::milli>(now).count());
+    }));
+
+    return m;
+}
+
+MapPtr create_str_module() {
+    auto m = std::make_shared<std::unordered_map<std::string, Value>>();
+    const auto require_string = [](const std::vector<Value>& args, size_t count, const char* name) -> const std::string& {
+        if (args.size() != count || !args[0].is_string())
+            throw std::runtime_error(std::string("str.") + name + "() received invalid arguments.");
+        return std::get<std::string>(args[0].data);
+    };
+    const auto unary_string = [require_string](const char* name, std::function<std::string(const std::string&)> operation) {
+        return Value(NativeFn([name, require_string, operation = std::move(operation)](const std::vector<Value>& args,
+                                                                                       const SourceLocation&) -> Value {
+            return Value(operation(require_string(args, 1, name)));
+        }));
+    };
+    (*m)["trim"] = unary_string("trim", [](const std::string& text) {
+        size_t begin = 0, end = text.size();
+        while (begin < end && std::isspace(static_cast<unsigned char>(text[begin]))) ++begin;
+        while (end > begin && std::isspace(static_cast<unsigned char>(text[end - 1]))) --end;
+        return text.substr(begin, end - begin);
+    });
+    (*m)["upper"] = unary_string("upper", [](const std::string& text) {
+        std::string result = text;
+        for (char& ch : result) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+        return result;
+    });
+    (*m)["lower"] = unary_string("lower", [](const std::string& text) {
+        std::string result = text;
+        for (char& ch : result) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+        return result;
+    });
+    (*m)["contains"] = Value(NativeFn([require_string](const std::vector<Value>& args, const SourceLocation&) -> Value {
+        if (args.size() != 2 || !args[0].is_string() || !args[1].is_string())
+            throw std::runtime_error("str.contains(text, part) expects two strings.");
+        return Value(require_string(args, 2, "contains").find(std::get<std::string>(args[1].data)) != std::string::npos);
+    }));
+    (*m)["starts_with"] = Value(NativeFn([require_string](const std::vector<Value>& args, const SourceLocation&) -> Value {
+        if (args.size() != 2 || !args[0].is_string() || !args[1].is_string())
+            throw std::runtime_error("str.starts_with(text, prefix) expects two strings.");
+        const auto& text = require_string(args, 2, "starts_with");
+        const auto& prefix = std::get<std::string>(args[1].data);
+        return Value(text.size() >= prefix.size() && text.compare(0, prefix.size(), prefix) == 0);
+    }));
+    (*m)["ends_with"] = Value(NativeFn([require_string](const std::vector<Value>& args, const SourceLocation&) -> Value {
+        if (args.size() != 2 || !args[0].is_string() || !args[1].is_string())
+            throw std::runtime_error("str.ends_with(text, suffix) expects two strings.");
+        const auto& text = require_string(args, 2, "ends_with");
+        const auto& suffix = std::get<std::string>(args[1].data);
+        return Value(text.size() >= suffix.size() && text.compare(text.size() - suffix.size(), suffix.size(), suffix) == 0);
+    }));
+    (*m)["replace"] = Value(NativeFn([require_string](const std::vector<Value>& args, const SourceLocation&) -> Value {
+        if (args.size() != 3 || !args[0].is_string() || !args[1].is_string() || !args[2].is_string())
+            throw std::runtime_error("str.replace(text, old, new) expects three strings.");
+        std::string result = require_string(args, 3, "replace");
+        const auto& old_text = std::get<std::string>(args[1].data);
+        const auto& new_text = std::get<std::string>(args[2].data);
+        if (old_text.empty()) throw std::runtime_error("str.replace() old value cannot be empty.");
+        size_t position = 0;
+        while ((position = result.find(old_text, position)) != std::string::npos) {
+            result.replace(position, old_text.size(), new_text);
+            position += new_text.size();
+        }
+        return Value(std::move(result));
+    }));
+    (*m)["split"] = Value(NativeFn([require_string](const std::vector<Value>& args, const SourceLocation&) -> Value {
+        if (args.size() != 2 || !args[0].is_string() || !args[1].is_string())
+            throw std::runtime_error("str.split(text, separator) expects two strings.");
+        const auto& text = require_string(args, 2, "split");
+        const auto& separator = std::get<std::string>(args[1].data);
+        if (separator.empty()) throw std::runtime_error("str.split() separator cannot be empty.");
+        auto parts = std::make_shared<std::vector<Value>>();
+        size_t begin = 0, found = 0;
+        while ((found = text.find(separator, begin)) != std::string::npos) {
+            parts->emplace_back(text.substr(begin, found - begin));
+            begin = found + separator.size();
+        }
+        parts->emplace_back(text.substr(begin));
+        return Value(std::move(parts));
+    }));
+    (*m)["join"] = Value(NativeFn([](const std::vector<Value>& args, const SourceLocation&) -> Value {
+        if (args.size() != 2 || !std::holds_alternative<ListPtr>(args[0].data) || !args[1].is_string())
+            throw std::runtime_error("str.join(parts, separator) expects a list and a string separator.");
+        const auto& parts = *std::get<ListPtr>(args[0].data);
+        const auto& separator = std::get<std::string>(args[1].data);
+        std::string result;
+        for (size_t i = 0; i < parts.size(); ++i) {
+            if (!parts[i].is_string()) throw std::runtime_error("str.join() list elements must all be strings.");
+            if (i) result += separator;
+            result += std::get<std::string>(parts[i].data);
+        }
+        return Value(std::move(result));
+    }));
+    return m;
+}
+MapPtr create_math_module() {
+    auto m = std::make_shared<std::unordered_map<std::string, Value>>();
+    (*m)["pi"] = Value(3.14159265358979323846);
+    (*m)["e"] = Value(2.71828182845904523536);
+
+    const auto unary = [](const char* name, double (*operation)(double), bool positive_only = false,
+                          bool non_negative = false) {
+        return Value(NativeFn([name, operation, positive_only, non_negative](const std::vector<Value>& args,
+                                                                           const SourceLocation&) -> Value {
+            if (args.size() != 1) throw std::runtime_error(std::string("math.") + name + "() expects one number.");
+            const double value = val_as_double(args[0]);
+            if (!std::isfinite(value)) throw std::runtime_error(std::string("math.") + name + "() requires a finite number.");
+            if (positive_only && value <= 0.0) throw std::runtime_error(std::string("math.") + name + "() requires a value greater than zero.");
+            if (non_negative && value < 0.0) throw std::runtime_error(std::string("math.") + name + "() requires a non-negative value.");
+            const double result = operation(value);
+            if (!std::isfinite(result)) throw std::runtime_error(std::string("math.") + name + "() result is not finite.");
+            return Value(result);
+        }));
+    };
+
+    (*m)["sqrt"] = unary("sqrt", static_cast<double(*)(double)>(std::sqrt), false, true);
+    (*m)["sin"] = unary("sin", static_cast<double(*)(double)>(std::sin));
+    (*m)["cos"] = unary("cos", static_cast<double(*)(double)>(std::cos));
+    (*m)["tan"] = unary("tan", static_cast<double(*)(double)>(std::tan));
+    (*m)["exp"] = unary("exp", static_cast<double(*)(double)>(std::exp));
+    (*m)["log"] = unary("log", static_cast<double(*)(double)>(std::log), true);
+    (*m)["log10"] = unary("log10", static_cast<double(*)(double)>(std::log10), true);
+    (*m)["floor"] = unary("floor", static_cast<double(*)(double)>(std::floor));
+    (*m)["ceil"] = unary("ceil", static_cast<double(*)(double)>(std::ceil));
+    (*m)["round"] = unary("round", static_cast<double(*)(double)>(std::round));
+    (*m)["abs"] = unary("abs", static_cast<double(*)(double)>(std::fabs));
+
+    (*m)["pow"] = Value(NativeFn([](const std::vector<Value>& args, const SourceLocation&) -> Value {
+        if (args.size() != 2) throw std::runtime_error("math.pow(base, exponent) expects two numbers.");
+        const double base = val_as_double(args[0]), exponent = val_as_double(args[1]);
+        if (!std::isfinite(base) || !std::isfinite(exponent)) throw std::runtime_error("math.pow() requires finite inputs.");
+        const double result = std::pow(base, exponent);
+        if (!std::isfinite(result)) throw std::runtime_error("math.pow() result is not finite.");
+        return Value(result);
+    }));
+    (*m)["min"] = Value(NativeFn([](const std::vector<Value>& args, const SourceLocation&) -> Value {
+        if (args.size() != 2) throw std::runtime_error("math.min(a, b) expects two numbers.");
+        const double a = val_as_double(args[0]), b = val_as_double(args[1]);
+        if (!std::isfinite(a) || !std::isfinite(b)) throw std::runtime_error("math.min() requires finite inputs.");
+        return Value(std::min(a, b));
+    }));
+    (*m)["max"] = Value(NativeFn([](const std::vector<Value>& args, const SourceLocation&) -> Value {
+        if (args.size() != 2) throw std::runtime_error("math.max(a, b) expects two numbers.");
+        const double a = val_as_double(args[0]), b = val_as_double(args[1]);
+        if (!std::isfinite(a) || !std::isfinite(b)) throw std::runtime_error("math.max() requires finite inputs.");
+        return Value(std::max(a, b));
+    }));
+    (*m)["clamp"] = Value(NativeFn([](const std::vector<Value>& args, const SourceLocation&) -> Value {
+        if (args.size() != 3) throw std::runtime_error("math.clamp(value, minimum, maximum) expects three numbers.");
+        const double value = val_as_double(args[0]), low = val_as_double(args[1]), high = val_as_double(args[2]);
+        if (!std::isfinite(value) || !std::isfinite(low) || !std::isfinite(high))
+            throw std::runtime_error("math.clamp() requires finite inputs.");
+        if (low > high) throw std::runtime_error("math.clamp() minimum cannot exceed maximum.");
+        return Value(std::clamp(value, low, high));
+    }));
+    return m;
+}
+MapPtr create_tensor_module() {
+    auto m = std::make_shared<std::unordered_map<std::string, Value>>();
+
+    const auto make_filled = [](const std::vector<Value>& args, double fill, const char* name) -> Value {
+        if (args.size() > 2) {
+            throw std::runtime_error(std::string("tensor.") + name + "() accepts at most two dimensions.");
+        }
+        int64_t rows = 1;
+        int64_t cols = 1;
+        if (!args.empty()) {
+            if (!args[0].is_int()) throw std::runtime_error(std::string("tensor.") + name + "() dimensions must be integers.");
+            rows = std::get<int64_t>(args[0].data);
+            cols = rows;
+        }
+        if (args.size() == 2) {
+            if (!args[1].is_int()) throw std::runtime_error(std::string("tensor.") + name + "() dimensions must be integers.");
+            cols = std::get<int64_t>(args[1].data);
+        }
+        if (rows < 0 || cols < 0) {
+            throw std::runtime_error(std::string("tensor.") + name + "() dimensions cannot be negative.");
+        }
+        const auto max_elements = std::vector<double>().max_size();
+        if (cols != 0 && static_cast<uint64_t>(rows) > max_elements / static_cast<uint64_t>(cols)) {
+            throw std::runtime_error(std::string("tensor.") + name + "() dimensions are too large.");
+        }
+        auto t = std::make_shared<TensorVal>();
+        t->rows = rows;
+        t->cols = cols;
+        t->data.assign(static_cast<size_t>(rows) * static_cast<size_t>(cols), fill);
+        return Value(std::move(t));
+    };
+
+    (*m)["zeros"] = Value(NativeFn([make_filled](const std::vector<Value>& args, const SourceLocation&) -> Value {
+        return make_filled(args, 0.0, "zeros");
+    }));
+
+    (*m)["ones"] = Value(NativeFn([make_filled](const std::vector<Value>& args, const SourceLocation&) -> Value {
+        return make_filled(args, 1.0, "ones");
+    }));
+
+    (*m)["from"] = Value(NativeFn([](const std::vector<Value>& args, const SourceLocation&) -> Value {
+        if (args.size() != 1 || !std::holds_alternative<ListPtr>(args[0].data)) {
+            throw std::runtime_error("tensor.from() expects one non-empty 2D list.");
+        }
+        const auto& outer = *std::get<ListPtr>(args[0].data);
+        if (outer.empty() || !std::holds_alternative<ListPtr>(outer.front().data)) {
+            throw std::runtime_error("tensor.from() expects a non-empty 2D list.");
+        }
+        const auto& first_row = *std::get<ListPtr>(outer.front().data);
+        if (first_row.empty()) throw std::runtime_error("tensor.from() rows cannot be empty.");
+
+        auto t = std::make_shared<TensorVal>();
+        t->rows = static_cast<int64_t>(outer.size());
+        t->cols = static_cast<int64_t>(first_row.size());
+        if (t->cols != 0 && static_cast<uint64_t>(t->rows) > t->data.max_size() / static_cast<uint64_t>(t->cols)) {
+            throw std::runtime_error("tensor.from() dimensions are too large.");
+        }
+        t->data.reserve(static_cast<size_t>(t->rows) * static_cast<size_t>(t->cols));
+        for (const auto& row_val : outer) {
+            if (!std::holds_alternative<ListPtr>(row_val.data)) {
+                throw std::runtime_error("tensor.from() expects every row to be a list.");
+            }
+            const auto& row = *std::get<ListPtr>(row_val.data);
+            if (row.size() != static_cast<size_t>(t->cols)) {
+                throw std::runtime_error("tensor.from() rows must all have the same length.");
+            }
+            for (const auto& cell : row) t->data.push_back(val_as_double(cell));
+        }
+        return Value(std::move(t));
+    }));
+
+    const auto require_tensor = [](const std::vector<Value>& args, const char* name) -> TensorPtr {
+        if (args.size() != 1 || !std::holds_alternative<TensorPtr>(args[0].data))
+            throw std::runtime_error(std::string("tensor.") + name + "() expects one Tensor.");
+        return std::get<TensorPtr>(args[0].data);
+    };
+
+    (*m)["matmul"] = Value(NativeFn([](const std::vector<Value>& args, const SourceLocation&) -> Value {
+        if (args.size() != 2 || !std::holds_alternative<TensorPtr>(args[0].data) ||
+            !std::holds_alternative<TensorPtr>(args[1].data))
+            throw std::runtime_error("tensor.matmul(a, b) expects two Tensors.");
+        const auto& a = *std::get<TensorPtr>(args[0].data);
+        const auto& b = *std::get<TensorPtr>(args[1].data);
+        if (a.cols != b.rows) throw std::runtime_error("tensor.matmul() shape mismatch.");
+        const size_t rows = static_cast<size_t>(a.rows), inner = static_cast<size_t>(a.cols);
+        const size_t cols = static_cast<size_t>(b.cols);
+        if ((cols && rows > std::vector<double>().max_size() / cols) ||
+            (inner && rows > std::vector<double>().max_size() / inner) ||
+            (inner && cols > std::vector<double>().max_size() / inner))
+            throw std::runtime_error("tensor.matmul() tensor is too large.");
+        if (a.data.size() != rows * inner || b.data.size() != inner * cols)
+            throw std::runtime_error("tensor.matmul() received inconsistent Tensor storage.");
+        auto out = std::make_shared<TensorVal>();
+        out->rows = a.rows; out->cols = b.cols; out->data.assign(rows * cols, 0.0);
+        constexpr size_t tile = 32;
+        const MatmulRowKernel row_kernel = matmul_row_kernel();
+        const auto compute_rows = [&](size_t row_begin, size_t row_end) {
+            for (size_t i0 = row_begin; i0 < row_end; i0 += tile)
+                for (size_t k0 = 0; k0 < inner; k0 += tile)
+                    for (size_t j0 = 0; j0 < cols; j0 += tile)
+                        for (size_t i = i0; i < std::min(row_end, i0 + tile); ++i)
+                            for (size_t k = k0; k < std::min(inner, k0 + tile); ++k) {
+                                const double aik = a.data[i * inner + k];
+                                const size_t j_end = std::min(cols, j0 + tile);
+                                row_kernel(out->data.data() + i * cols + j0,
+                                            b.data.data() + k * cols + j0, aik, j_end - j0);
+                            }
+        };
+        constexpr size_t parallel_work_threshold = 1U << 20;
+        const size_t row_work = inner * cols;
+        const bool enough_work = rows >= 32 && inner >= 32 && cols >= 32 && row_work != 0 &&
+                                 rows >= (parallel_work_threshold / row_work + (parallel_work_threshold % row_work != 0 ? 1 : 0));
+        unsigned int cores = std::thread::hardware_concurrency();
+        if (cores == 0) cores = 1;
+        const size_t worker_count = enough_work ? std::min(static_cast<size_t>(cores), rows) : 1;
+        if (worker_count <= 1) {
+            compute_rows(0, rows);
+        } else {
+            std::vector<std::jthread> workers;
+            workers.reserve(worker_count);
+            for (size_t worker = 0; worker < worker_count; ++worker) {
+                const size_t begin = rows * worker / worker_count;
+                const size_t end = rows * (worker + 1) / worker_count;
+                workers.emplace_back([&, begin, end]() { compute_rows(begin, end); });
+            }
+            workers.clear();
+        }
+        return Value(std::move(out));
+    }));    (*m)["transpose"] = Value(NativeFn([require_tensor](const std::vector<Value>& args, const SourceLocation&) -> Value {
+        const auto src = require_tensor(args, "transpose");
+        auto out = std::make_shared<TensorVal>();
+        out->rows = src->cols; out->cols = src->rows; out->data.resize(src->data.size());
+        for (int64_t r = 0; r < src->rows; ++r)
+            for (int64_t c = 0; c < src->cols; ++c)
+                out->data[static_cast<size_t>(c * out->cols + r)] =
+                    src->data[static_cast<size_t>(r * src->cols + c)];
+        return Value(std::move(out));
+    }));
+
+    (*m)["to_list"] = Value(NativeFn([require_tensor](const std::vector<Value>& args, const SourceLocation&) -> Value {
+        const auto src = require_tensor(args, "to_list");
+        auto rows = std::make_shared<std::vector<Value>>();
+        for (int64_t r = 0; r < src->rows; ++r) {
+            auto row = std::make_shared<std::vector<Value>>();
+            for (int64_t c = 0; c < src->cols; ++c)
+                row->emplace_back(src->data[static_cast<size_t>(r * src->cols + c)]);
+            rows->emplace_back(std::move(row));
+        }
+        return Value(std::move(rows));
+    }));
+
+    (*m)["sigmoid"] = Value(NativeFn([require_tensor](const std::vector<Value>& args, const SourceLocation&) -> Value {
+        auto out = std::make_shared<TensorVal>(*require_tensor(args, "sigmoid"));
+        for (double& x : out->data) {
+            if (x >= 0.0) x = 1.0 / (1.0 + std::exp(-x));
+            else { const double e = std::exp(x); x = e / (1.0 + e); }
+        }
+        return Value(std::move(out));
+    }));
+
+    (*m)["softmax"] = Value(NativeFn([require_tensor](const std::vector<Value>& args, const SourceLocation&) -> Value {
+        const auto src = require_tensor(args, "softmax");
+        if (src->cols == 0) throw std::runtime_error("tensor.softmax() requires at least one column.");
+        auto out = std::make_shared<TensorVal>(*src);
+        for (int64_t r = 0; r < src->rows; ++r) {
+            const size_t begin = static_cast<size_t>(r * src->cols);
+            const size_t end = begin + static_cast<size_t>(src->cols);
+            double max_value = -std::numeric_limits<double>::infinity();
+            for (size_t i = begin; i < end; ++i) {
+                if (!std::isfinite(src->data[i])) throw std::runtime_error("tensor.softmax() requires finite values.");
+                max_value = std::max(max_value, src->data[i]);
+            }
+            double total = 0.0;
+            for (size_t i = begin; i < end; ++i) { out->data[i] = std::exp(src->data[i] - max_value); total += out->data[i]; }
+            for (size_t i = begin; i < end; ++i) out->data[i] /= total;
+        }
+        return Value(std::move(out));
+    }));
+
+    (*m)["argmax"] = Value(NativeFn([require_tensor](const std::vector<Value>& args, const SourceLocation&) -> Value {
+        const auto src = require_tensor(args, "argmax");
+        if (src->cols == 0) throw std::runtime_error("tensor.argmax() requires at least one column.");
+        auto indices = std::make_shared<std::vector<Value>>();
+        indices->reserve(static_cast<size_t>(src->rows));
+        for (int64_t r = 0; r < src->rows; ++r) {
+            const size_t begin = static_cast<size_t>(r * src->cols);
+            size_t best = begin;
+            for (int64_t c = 0; c < src->cols; ++c) {
+                const size_t i = begin + static_cast<size_t>(c);
+                if (!std::isfinite(src->data[i])) throw std::runtime_error("tensor.argmax() requires finite values.");
+                if (src->data[i] > src->data[best]) best = i;
+            }
+            indices->emplace_back(static_cast<int64_t>(best - begin));
+        }
+        return Value(std::move(indices));
+    }));
+
+    (*m)["cross_entropy"] = Value(NativeFn([](const std::vector<Value>& args, const SourceLocation&) -> Value {
+        if (args.size() != 2 || !std::holds_alternative<TensorPtr>(args[0].data) ||
+            !std::holds_alternative<TensorPtr>(args[1].data))
+            throw std::runtime_error("tensor.cross_entropy(logits, targets) expects two Tensors.");
+        const auto& logits = *std::get<TensorPtr>(args[0].data);
+        const auto& targets = *std::get<TensorPtr>(args[1].data);
+        if (logits.rows != targets.rows || logits.cols != targets.cols)
+            throw std::runtime_error("tensor.cross_entropy() logits and targets must have the same shape.");
+        if (logits.rows == 0 || logits.cols == 0)
+            throw std::runtime_error("tensor.cross_entropy() requires a non-empty batch and class dimension.");
+        double batch_loss = 0.0;
+        for (int64_t r = 0; r < logits.rows; ++r) {
+            const size_t begin = static_cast<size_t>(r * logits.cols);
+            const size_t end = begin + static_cast<size_t>(logits.cols);
+            double maximum = -std::numeric_limits<double>::infinity();
+            double target_total = 0.0;
+            for (size_t i = begin; i < end; ++i) {
+                const double score = logits.data[i], target = targets.data[i];
+                if (!std::isfinite(score) || !std::isfinite(target) || target < 0.0)
+                    throw std::runtime_error("tensor.cross_entropy() expects finite logits and finite non-negative targets.");
+                maximum = std::max(maximum, score);
+                target_total += target;
+            }
+            if (!std::isfinite(target_total) || target_total <= 0.0)
+                throw std::runtime_error("tensor.cross_entropy() each target row must have positive finite weight.");
+            double exp_total = 0.0;
+            for (size_t i = begin; i < end; ++i) exp_total += std::exp(logits.data[i] - maximum);
+            const double log_norm = maximum + std::log(exp_total);
+            double row_loss = 0.0;
+            for (size_t i = begin; i < end; ++i)
+                row_loss += (targets.data[i] / target_total) * (log_norm - logits.data[i]);
+            batch_loss += row_loss;
+        }
+        return Value(batch_loss / static_cast<double>(logits.rows));
+    }));
+    (*m)["mse_loss"] = Value(NativeFn([](const std::vector<Value>& args, const SourceLocation&) -> Value {
+        if (args.size() != 2 || !std::holds_alternative<TensorPtr>(args[0].data) ||
+            !std::holds_alternative<TensorPtr>(args[1].data))
+            throw std::runtime_error("tensor.mse_loss(predictions, targets) expects two Tensors.");
+        const auto& predictions = *std::get<TensorPtr>(args[0].data);
+        const auto& targets = *std::get<TensorPtr>(args[1].data);
+        if (predictions.rows != targets.rows || predictions.cols != targets.cols)
+            throw std::runtime_error("tensor.mse_loss() predictions and targets must have the same shape.");
+        if (predictions.data.empty() || predictions.data.size() != targets.data.size())
+            throw std::runtime_error("tensor.mse_loss() requires non-empty, consistent Tensor storage.");
+        double squared_error_sum = 0.0;
+        for (size_t i = 0; i < predictions.data.size(); ++i) {
+            const double predicted = predictions.data[i], target = targets.data[i];
+            if (!std::isfinite(predicted) || !std::isfinite(target))
+                throw std::runtime_error("tensor.mse_loss() requires finite predictions and targets.");
+            const double difference = predicted - target;
+            squared_error_sum += difference * difference;
+            if (!std::isfinite(squared_error_sum))
+                throw std::runtime_error("tensor.mse_loss() result overflowed.");
+        }
+        return Value(squared_error_sum / static_cast<double>(predictions.data.size()));
+    }));
+    (*m)["mae_loss"] = Value(NativeFn([](const std::vector<Value>& args, const SourceLocation&) -> Value {
+        if (args.size() != 2 || !std::holds_alternative<TensorPtr>(args[0].data) ||
+            !std::holds_alternative<TensorPtr>(args[1].data))
+            throw std::runtime_error("tensor.mae_loss(predictions, targets) expects two Tensors.");
+        const auto& predictions = *std::get<TensorPtr>(args[0].data);
+        const auto& targets = *std::get<TensorPtr>(args[1].data);
+        if (predictions.rows != targets.rows || predictions.cols != targets.cols)
+            throw std::runtime_error("tensor.mae_loss() predictions and targets must have the same shape.");
+        if (predictions.data.empty() || predictions.data.size() != targets.data.size())
+            throw std::runtime_error("tensor.mae_loss() requires non-empty, consistent Tensor storage.");
+        double absolute_error_sum = 0.0;
+        for (size_t i = 0; i < predictions.data.size(); ++i) {
+            const double predicted = predictions.data[i], target = targets.data[i];
+            if (!std::isfinite(predicted) || !std::isfinite(target))
+                throw std::runtime_error("tensor.mae_loss() requires finite predictions and targets.");
+            absolute_error_sum += std::abs(predicted - target);
+            if (!std::isfinite(absolute_error_sum))
+                throw std::runtime_error("tensor.mae_loss() result overflowed.");
+        }
+        return Value(absolute_error_sum / static_cast<double>(predictions.data.size()));
+    }));
+    (*m)["mean"] = Value(NativeFn([require_tensor](const std::vector<Value>& args, const SourceLocation&) -> Value {
+        const auto src = require_tensor(args, "mean");
+        if (src->data.empty()) throw std::runtime_error("tensor.mean() cannot reduce an empty Tensor.");
+        double total = 0.0;
+        for (double x : src->data) total += x;
+        return Value(total / static_cast<double>(src->data.size()));
+    }));
+    (*m)["relu"] = Value(NativeFn([](const std::vector<Value>& args, const SourceLocation&) -> Value {
+        if (args.size() != 1 || !std::holds_alternative<TensorPtr>(args[0].data)) {
+            throw std::runtime_error("tensor.relu() expects one Tensor.");
+        }
+        const auto& src = *std::get<TensorPtr>(args[0].data);
+        auto out = std::make_shared<TensorVal>(src);
+        for (double& x : out->data) x = std::max(0.0, x);
+        return Value(std::move(out));
+    }));
+
+    (*m)["sum"] = Value(NativeFn([](const std::vector<Value>& args, const SourceLocation&) -> Value {
+        if (args.size() != 1 || !std::holds_alternative<TensorPtr>(args[0].data)) {
+            throw std::runtime_error("tensor.sum() expects one Tensor.");
+        }
+        const auto& src = *std::get<TensorPtr>(args[0].data);
+        double total = 0.0;
+        for (double x : src.data) total += x;
+        return Value(total);
+    }));
+
+    (*m)["shape"] = Value(NativeFn([](const std::vector<Value>& args, const SourceLocation&) -> Value {
+        if (args.size() != 1 || !std::holds_alternative<TensorPtr>(args[0].data)) {
+            throw std::runtime_error("tensor.shape() expects one Tensor.");
+        }
+        const auto& src = *std::get<TensorPtr>(args[0].data);
+        auto lst = std::make_shared<std::vector<Value>>();
+        lst->push_back(Value(src.rows));
+        lst->push_back(Value(src.cols));
+        return Value(std::move(lst));
+    }));
+
+    return m;
+}
+MapPtr create_fs_module() {
+    auto m = std::make_shared<std::unordered_map<std::string, Value>>();
+
+    (*m)["read"] = Value(NativeFn([](const std::vector<Value>& args, const SourceLocation&) -> Value {
+        if (args.empty() || !args[0].is_string()) throw std::runtime_error("fs.read(path) expects a string.");
+        std::ifstream in(std::get<std::string>(args[0].data), std::ios::binary);
+        if (!in) throw std::runtime_error("Cannot open file: " + std::get<std::string>(args[0].data));
+        std::ostringstream ss;
+        ss << in.rdbuf();
+        return Value(ss.str());
+    }));
+
+    (*m)["write"] = Value(NativeFn([](const std::vector<Value>& args, const SourceLocation&) -> Value {
+        if (args.size() < 2 || !args[0].is_string() || !args[1].is_string()) {
+            throw std::runtime_error("fs.write(path, content) expects two strings.");
+        }
+        std::ofstream out(std::get<std::string>(args[0].data), std::ios::binary);
+        if (!out) return Value(false);
+        out << std::get<std::string>(args[1].data);
+        return Value(true);
+    }));
+
+    (*m)["exists"] = Value(NativeFn([](const std::vector<Value>& args, const SourceLocation&) -> Value {
+        if (args.empty() || !args[0].is_string()) return Value(false);
+        std::ifstream in(std::get<std::string>(args[0].data));
+        return Value(static_cast<bool>(in));
+    }));
+
+    return m;
+}
+
+using RGB = std::array<uint8_t, 3>;
+
+int64_t color_channel(const Value& value) {
+    if (!value.is_int()) throw std::runtime_error("Color channels must be integers in the range 0..255.");
+    int64_t channel = std::get<int64_t>(value.data);
+    if (channel < 0 || channel > 255) throw std::runtime_error("Color channels must be integers in the range 0..255.");
+    return channel;
+}
+
+RGB read_color(const Value& value) {
+    if (!std::holds_alternative<ListPtr>(value.data)) {
+        throw std::runtime_error("Expected a color created by color.rgb() or color.hex().");
+    }
+    const auto& channels = *std::get<ListPtr>(value.data);
+    if (channels.size() != 3) throw std::runtime_error("A color must contain exactly three RGB channels.");
+    return {static_cast<uint8_t>(color_channel(channels[0])),
+            static_cast<uint8_t>(color_channel(channels[1])),
+            static_cast<uint8_t>(color_channel(channels[2]))};
+}
+
+Value make_color(RGB color) {
+    auto channels = std::make_shared<std::vector<Value>>();
+    channels->emplace_back(static_cast<int64_t>(color[0]));
+    channels->emplace_back(static_cast<int64_t>(color[1]));
+    channels->emplace_back(static_cast<int64_t>(color[2]));
+    return Value(std::move(channels));
+}
+
+double numeric_value(const Value& value, const char* name) {
+    if (value.is_int()) return static_cast<double>(std::get<int64_t>(value.data));
+    if (value.is_float()) return std::get<double>(value.data);
+    throw std::runtime_error(std::string(name) + " must be numeric.");
+}
+
+ImagePtr require_image(const Value& value) {
+    if (!std::holds_alternative<ImagePtr>(value.data)) throw std::runtime_error("Expected an image created by image.create().");
+    return std::get<ImagePtr>(value.data);
+}
+
+size_t image_offset(const ImageVal& image, const Value& x_value, const Value& y_value) {
+    if (!x_value.is_int() || !y_value.is_int()) throw std::runtime_error("Pixel coordinates must be integers.");
+    int64_t x = std::get<int64_t>(x_value.data);
+    int64_t y = std::get<int64_t>(y_value.data);
+    if (x < 0 || y < 0 || x >= image.width || y >= image.height) throw std::runtime_error("Pixel coordinates are outside the image.");
+    return static_cast<size_t>(y) * static_cast<size_t>(image.width) + static_cast<size_t>(x);
+}
+
+int64_t draw_coordinate(const Value& value, const char* name) {
+    if (!value.is_int()) throw std::runtime_error(std::string(name) + " must be an integer.");
+    int64_t result = std::get<int64_t>(value.data);
+    if (result < -10000000 || result > 10000000) throw std::runtime_error(std::string(name) + " is outside the supported drawing range.");
+    return result;
+}
+
+MapPtr create_color_module() {
+    auto module = std::make_shared<std::unordered_map<std::string, Value>>();
+    (*module)["rgb"] = Value(NativeFn([](const std::vector<Value>& args, const SourceLocation&) -> Value {
+        if (args.size() != 3) throw std::runtime_error("color.rgb(r, g, b) expects exactly three channels.");
+        return make_color({static_cast<uint8_t>(color_channel(args[0])),
+                           static_cast<uint8_t>(color_channel(args[1])),
+                           static_cast<uint8_t>(color_channel(args[2]))});
+    }));
+    (*module)["hex"] = Value(NativeFn([](const std::vector<Value>& args, const SourceLocation&) -> Value {
+        if (args.size() != 1 || !args[0].is_string()) throw std::runtime_error("color.hex() expects one string such as '#336699'.");
+        std::string value = std::get<std::string>(args[0].data);
+        if (!value.empty() && value[0] == '#') value.erase(0, 1);
+        if (value.size() != 6) throw std::runtime_error("color.hex() expects exactly six hexadecimal digits.");
+        RGB color{};
+        try {
+            for (size_t i = 0; i < 3; ++i) {
+                if (!std::isxdigit(static_cast<unsigned char>(value[i * 2])) ||
+                    !std::isxdigit(static_cast<unsigned char>(value[i * 2 + 1]))) {
+                    throw std::runtime_error("bad hex channel");
+                }
+                size_t consumed = 0;
+                unsigned long channel = std::stoul(value.substr(i * 2, 2), &consumed, 16);
+                if (consumed != 2 || channel > 255) throw std::runtime_error("bad hex channel");
+                color[i] = static_cast<uint8_t>(channel);
+            }
+        } catch (...) {
+            throw std::runtime_error("color.hex() received invalid hexadecimal digits.");
+        }
+        return make_color(color);
+    }));
+    (*module)["to_hex"] = Value(NativeFn([](const std::vector<Value>& args, const SourceLocation&) -> Value {
+        if (args.size() != 1) throw std::runtime_error("color.to_hex() expects one RGB color.");
+        RGB color = read_color(args[0]);
+        std::ostringstream out;
+        out << '#' << std::uppercase << std::hex << std::setfill('0');
+        for (uint8_t channel : color) out << std::setw(2) << static_cast<int>(channel);
+        return Value(out.str());
+    }));
+    (*module)["blend"] = Value(NativeFn([](const std::vector<Value>& args, const SourceLocation&) -> Value {
+        if (args.size() != 3) throw std::runtime_error("color.blend(a, b, amount) expects two colors and an amount from 0 to 1.");
+        RGB a = read_color(args[0]);
+        RGB b = read_color(args[1]);
+        double amount = numeric_value(args[2], "Blend amount");
+        if (amount < 0.0 || amount > 1.0) throw std::runtime_error("Blend amount must be in the range 0..1.");
+        RGB mixed{};
+        for (size_t i = 0; i < 3; ++i) mixed[i] = static_cast<uint8_t>(std::lround(a[i] * (1.0 - amount) + b[i] * amount));
+        return make_color(mixed);
+    }));
+    return module;
+}
+
+MapPtr create_image_module() {
+    auto module = std::make_shared<std::unordered_map<std::string, Value>>();
+    (*module)["create"] = Value(NativeFn([](const std::vector<Value>& args, const SourceLocation&) -> Value {
+        if ((args.size() != 2 && args.size() != 3) || !args[0].is_int() || !args[1].is_int()) {
+            throw std::runtime_error("image.create(width, height[, background]) expects integer dimensions and an optional RGB color.");
+        }
+        int64_t width = std::get<int64_t>(args[0].data);
+        int64_t height = std::get<int64_t>(args[1].data);
+        constexpr uint64_t max_pixels = 16ULL * 1024ULL * 1024ULL;
+        if (width <= 0 || height <= 0 || static_cast<uint64_t>(width) > max_pixels / static_cast<uint64_t>(height)) {
+            throw std::runtime_error("Image dimensions must be positive and contain no more than 16,777,216 pixels.");
+        }
+        RGB background{0, 0, 0};
+        if (args.size() == 3) background = read_color(args[2]);
+        auto image = std::make_shared<ImageVal>();
+        image->width = width;
+        image->height = height;
+        image->pixels.assign(static_cast<size_t>(width) * static_cast<size_t>(height), background);
+        return Value(std::move(image));
+    }));
+    (*module)["set_pixel"] = Value(NativeFn([](const std::vector<Value>& args, const SourceLocation&) -> Value {
+        if (args.size() != 4) throw std::runtime_error("image.set_pixel(image, x, y, color) expects four arguments.");
+        auto image = require_image(args[0]);
+        size_t offset = image_offset(*image, args[1], args[2]);
+        image->pixels[offset] = read_color(args[3]);
+        return Value(true);
+    }));
+    (*module)["get_pixel"] = Value(NativeFn([](const std::vector<Value>& args, const SourceLocation&) -> Value {
+        if (args.size() != 3) throw std::runtime_error("image.get_pixel(image, x, y) expects three arguments.");
+        auto image = require_image(args[0]);
+        return make_color(image->pixels[image_offset(*image, args[1], args[2])]);
+    }));
+    (*module)["fill"] = Value(NativeFn([](const std::vector<Value>& args, const SourceLocation&) -> Value {
+        if (args.size() != 2) throw std::runtime_error("image.fill(image, color) expects two arguments.");
+        auto image = require_image(args[0]);
+        std::fill(image->pixels.begin(), image->pixels.end(), read_color(args[1]));
+        return Value(true);
+    }));
+    (*module)["fill_rect"] = Value(NativeFn([](const std::vector<Value>& args, const SourceLocation&) -> Value {
+        if (args.size() != 6) throw std::runtime_error("image.fill_rect(image, x, y, width, height, color) expects six arguments.");
+        auto image = require_image(args[0]);
+        int64_t x = draw_coordinate(args[1], "x");
+        int64_t y = draw_coordinate(args[2], "y");
+        int64_t width = draw_coordinate(args[3], "width");
+        int64_t height = draw_coordinate(args[4], "height");
+        if (width <= 0 || height <= 0) throw std::runtime_error("Rectangle width and height must be positive.");
+        RGB color = read_color(args[5]);
+        int64_t x0 = std::max<int64_t>(0, x);
+        int64_t y0 = std::max<int64_t>(0, y);
+        int64_t x1 = std::min<int64_t>(image->width, x + width);
+        int64_t y1 = std::min<int64_t>(image->height, y + height);
+        for (int64_t py = y0; py < y1; ++py) {
+            for (int64_t px = x0; px < x1; ++px) {
+                image->pixels[static_cast<size_t>(py) * static_cast<size_t>(image->width) + static_cast<size_t>(px)] = color;
+            }
+        }
+        return Value(true);
+    }));
+    (*module)["fill_triangle"] = Value(NativeFn([](const std::vector<Value>& args, const SourceLocation&) -> Value {
+        if (args.size() != 8) throw std::runtime_error("image.fill_triangle(image, x1, y1, x2, y2, x3, y3, color) expects eight arguments.");
+        auto image = require_image(args[0]);
+        int64_t x1 = draw_coordinate(args[1], "x1"), y1 = draw_coordinate(args[2], "y1");
+        int64_t x2 = draw_coordinate(args[3], "x2"), y2 = draw_coordinate(args[4], "y2");
+        int64_t x3 = draw_coordinate(args[5], "x3"), y3 = draw_coordinate(args[6], "y3");
+        RGB color = read_color(args[7]);
+        double area = static_cast<double>(x2 - x1) * static_cast<double>(y3 - y1) -
+                      static_cast<double>(y2 - y1) * static_cast<double>(x3 - x1);
+        if (area == 0.0) throw std::runtime_error("Triangle points must not be collinear.");
+        int64_t min_x = std::max<int64_t>(0, std::min({x1, x2, x3}));
+        int64_t max_x = std::min<int64_t>(image->width - 1, std::max({x1, x2, x3}));
+        int64_t min_y = std::max<int64_t>(0, std::min({y1, y2, y3}));
+        int64_t max_y = std::min<int64_t>(image->height - 1, std::max({y1, y2, y3}));
+        for (int64_t py = min_y; py <= max_y; ++py) {
+            for (int64_t px = min_x; px <= max_x; ++px) {
+                double px1 = static_cast<double>(px) - x1, py1 = static_cast<double>(py) - y1;
+                double px2 = static_cast<double>(px) - x2, py2 = static_cast<double>(py) - y2;
+                double d1 = (x2 - x1) * py1 - (y2 - y1) * px1;
+                double d2 = (x3 - x2) * py2 - (y3 - y2) * px2;
+                double d3 = (x1 - x3) * (static_cast<double>(py) - y3) - (y1 - y3) * (static_cast<double>(px) - x3);
+                bool negative = d1 < 0.0 || d2 < 0.0 || d3 < 0.0;
+                bool positive = d1 > 0.0 || d2 > 0.0 || d3 > 0.0;
+                if (!(negative && positive)) {
+                    image->pixels[static_cast<size_t>(py) * static_cast<size_t>(image->width) + static_cast<size_t>(px)] = color;
+                }
+            }
+        }
+        return Value(true);
+    }));
+    (*module)["fill_polygon"] = Value(NativeFn([](const std::vector<Value>& args, const SourceLocation&) -> Value {
+        if (args.size() != 3 || !std::holds_alternative<ListPtr>(args[1].data)) {
+            throw std::runtime_error("image.fill_polygon(image, points, color) expects a list of [x, y] integer points and an RGB color.");
+        }
+        auto image = require_image(args[0]);
+        const auto& input = *std::get<ListPtr>(args[1].data);
+        if (input.size() < 3 || input.size() > 1024) {
+            throw std::runtime_error("A polygon must have from 3 to 1024 points.");
+        }
+        std::vector<std::pair<int64_t, int64_t>> points;
+        points.reserve(input.size());
+        int64_t min_y = 10000000, max_y = -10000000;
+        for (const auto& point_value : input) {
+            if (!std::holds_alternative<ListPtr>(point_value.data)) {
+                throw std::runtime_error("Each polygon point must be a two-item [x, y] list.");
+            }
+            const auto& point = *std::get<ListPtr>(point_value.data);
+            if (point.size() != 2) throw std::runtime_error("Each polygon point must be a two-item [x, y] list.");
+            int64_t x = draw_coordinate(point[0], "point x");
+            int64_t y = draw_coordinate(point[1], "point y");
+            points.emplace_back(x, y);
+            min_y = std::min(min_y, y);
+            max_y = std::max(max_y, y);
+        }
+        int64_t first_y = std::max<int64_t>(0, min_y);
+        int64_t last_y = std::min<int64_t>(image->height - 1, max_y);
+        uint64_t scan_rows = last_y >= first_y ? static_cast<uint64_t>(last_y - first_y + 1) : 0;
+        if (scan_rows * static_cast<uint64_t>(points.size()) > 20000000ULL) {
+            throw std::runtime_error("Polygon is too complex for this image size.");
+        }
+        RGB color = read_color(args[2]);
+        std::vector<double> intersections;
+        intersections.reserve(points.size());
+        for (int64_t py = first_y; py <= last_y; ++py) {
+            double scan_y = static_cast<double>(py) + 0.5;
+            intersections.clear();
+            for (size_t i = 0; i < points.size(); ++i) {
+                const auto& a = points[i];
+                const auto& b = points[(i + 1) % points.size()];
+                if ((static_cast<double>(a.second) <= scan_y && scan_y < static_cast<double>(b.second)) ||
+                    (static_cast<double>(b.second) <= scan_y && scan_y < static_cast<double>(a.second))) {
+                    double cross_x = static_cast<double>(a.first) +
+                        (scan_y - static_cast<double>(a.second)) *
+                        static_cast<double>(b.first - a.first) / static_cast<double>(b.second - a.second);
+                    intersections.push_back(cross_x);
+                }
+            }
+            std::sort(intersections.begin(), intersections.end());
+            for (size_t i = 0; i + 1 < intersections.size(); i += 2) {
+                int64_t x0 = static_cast<int64_t>(std::ceil(intersections[i] - 0.5));
+                int64_t x1 = static_cast<int64_t>(std::ceil(intersections[i + 1] - 0.5));
+                x0 = std::max<int64_t>(0, x0);
+                x1 = std::min<int64_t>(image->width, x1);
+                for (int64_t px = x0; px < x1; ++px) {
+                    image->pixels[static_cast<size_t>(py) * static_cast<size_t>(image->width) + static_cast<size_t>(px)] = color;
+                }
+            }
+        }
+        return Value(true);
+    }));
+    (*module)["fill_circle"] = Value(NativeFn([](const std::vector<Value>& args, const SourceLocation&) -> Value {
+        if (args.size() != 5) throw std::runtime_error("image.fill_circle(image, center_x, center_y, radius, color) expects five arguments.");
+        auto image = require_image(args[0]);
+        int64_t cx = draw_coordinate(args[1], "center_x"), cy = draw_coordinate(args[2], "center_y");
+        int64_t radius = draw_coordinate(args[3], "radius");
+        if (radius <= 0) throw std::runtime_error("Circle radius must be positive.");
+        RGB color = read_color(args[4]);
+        int64_t min_x = std::max<int64_t>(0, cx - radius), max_x = std::min<int64_t>(image->width - 1, cx + radius);
+        int64_t min_y = std::max<int64_t>(0, cy - radius), max_y = std::min<int64_t>(image->height - 1, cy + radius);
+        double radius_squared = static_cast<double>(radius) * radius;
+        for (int64_t py = min_y; py <= max_y; ++py) {
+            for (int64_t px = min_x; px <= max_x; ++px) {
+                double dx = static_cast<double>(px - cx), dy = static_cast<double>(py - cy);
+                if (dx * dx + dy * dy <= radius_squared) {
+                    image->pixels[static_cast<size_t>(py) * static_cast<size_t>(image->width) + static_cast<size_t>(px)] = color;
+                }
+            }
+        }
+        return Value(true);
+    }));
+    (*module)["draw_line"] = Value(NativeFn([](const std::vector<Value>& args, const SourceLocation&) -> Value {
+        if (args.size() != 6) throw std::runtime_error("image.draw_line(image, x1, y1, x2, y2, color) expects six arguments.");
+        auto image = require_image(args[0]);
+        int64_t x0 = draw_coordinate(args[1], "x1"), y0 = draw_coordinate(args[2], "y1");
+        int64_t x1 = draw_coordinate(args[3], "x2"), y1 = draw_coordinate(args[4], "y2");
+        RGB color = read_color(args[5]);
+        if (x0 < 0 || y0 < 0 || x0 >= image->width || y0 >= image->height ||
+            x1 < 0 || y1 < 0 || x1 >= image->width || y1 >= image->height) {
+            throw std::runtime_error("Line endpoints must lie inside the image.");
+        }
+        int64_t dx = std::abs(x1 - x0), sx = x0 < x1 ? 1 : -1;
+        int64_t dy = -std::abs(y1 - y0), sy = y0 < y1 ? 1 : -1;
+        int64_t error = dx + dy;
+        while (true) {
+            image->pixels[static_cast<size_t>(y0) * static_cast<size_t>(image->width) + static_cast<size_t>(x0)] = color;
+            if (x0 == x1 && y0 == y1) break;
+            int64_t twice_error = 2 * error;
+            if (twice_error >= dy) { error += dy; x0 += sx; }
+            if (twice_error <= dx) { error += dx; y0 += sy; }
+        }
+        return Value(true);
+    }));
+    (*module)["outline_rect"] = Value(NativeFn([](const std::vector<Value>& args, const SourceLocation&) -> Value {
+        if (args.size() != 7) throw std::runtime_error("image.outline_rect(image, x, y, width, height, thickness, color) expects seven arguments.");
+        auto image = require_image(args[0]);
+        int64_t x = draw_coordinate(args[1], "x"), y = draw_coordinate(args[2], "y");
+        int64_t width = draw_coordinate(args[3], "width"), height = draw_coordinate(args[4], "height");
+        int64_t thickness = draw_coordinate(args[5], "thickness");
+        if (width <= 0 || height <= 0 || thickness <= 0) throw std::runtime_error("Rectangle dimensions and outline thickness must be positive.");
+        RGB color = read_color(args[6]);
+        int64_t x0 = std::max<int64_t>(0, x), y0 = std::max<int64_t>(0, y);
+        int64_t x1 = std::min<int64_t>(image->width, x + width), y1 = std::min<int64_t>(image->height, y + height);
+        int64_t inner_x0 = x + std::min(thickness, width), inner_y0 = y + std::min(thickness, height);
+        int64_t inner_x1 = x + width - std::min(thickness, width), inner_y1 = y + height - std::min(thickness, height);
+        for (int64_t py = y0; py < y1; ++py) for (int64_t px = x0; px < x1; ++px) {
+            if (px < inner_x0 || px >= inner_x1 || py < inner_y0 || py >= inner_y1) {
+                image->pixels[static_cast<size_t>(py) * static_cast<size_t>(image->width) + static_cast<size_t>(px)] = color;
+            }
+        }
+        return Value(true);
+    }));
+    (*module)["outline_circle"] = Value(NativeFn([](const std::vector<Value>& args, const SourceLocation&) -> Value {
+        if (args.size() != 6) throw std::runtime_error("image.outline_circle(image, center_x, center_y, radius, thickness, color) expects six arguments.");
+        auto image = require_image(args[0]);
+        int64_t cx = draw_coordinate(args[1], "center_x"), cy = draw_coordinate(args[2], "center_y");
+        int64_t radius = draw_coordinate(args[3], "radius"), thickness = draw_coordinate(args[4], "thickness");
+        if (radius <= 0 || thickness <= 0 || thickness > radius) throw std::runtime_error("Circle radius must be positive and outline thickness must be from 1 to the radius.");
+        RGB color = read_color(args[5]);
+        int64_t min_x = std::max<int64_t>(0, cx - radius), max_x = std::min<int64_t>(image->width - 1, cx + radius);
+        int64_t min_y = std::max<int64_t>(0, cy - radius), max_y = std::min<int64_t>(image->height - 1, cy + radius);
+        double outer_squared = static_cast<double>(radius) * radius;
+        double inner_radius = static_cast<double>(radius - thickness);
+        double inner_squared = inner_radius * inner_radius;
+        for (int64_t py = min_y; py <= max_y; ++py) for (int64_t px = min_x; px <= max_x; ++px) {
+            double dx = static_cast<double>(px - cx), dy = static_cast<double>(py - cy);
+            double distance_squared = dx * dx + dy * dy;
+            if (distance_squared <= outer_squared && distance_squared >= inner_squared) {
+                image->pixels[static_cast<size_t>(py) * static_cast<size_t>(image->width) + static_cast<size_t>(px)] = color;
+            }
+        }
+        return Value(true);
+    }));
+    (*module)["blit"] = Value(NativeFn([](const std::vector<Value>& args, const SourceLocation&) -> Value {
+        if (args.size() != 4) throw std::runtime_error("image.blit(destination, source, x, y) expects two images and integer destination coordinates.");
+        auto destination = require_image(args[0]);
+        auto source = require_image(args[1]);
+        int64_t x = draw_coordinate(args[2], "x"), y = draw_coordinate(args[3], "y");
+        int64_t sx0 = std::max<int64_t>(0, -x), sy0 = std::max<int64_t>(0, -y);
+        int64_t sx1 = std::min<int64_t>(source->width, destination->width - x);
+        int64_t sy1 = std::min<int64_t>(source->height, destination->height - y);
+        if (sx1 <= sx0 || sy1 <= sy0) return Value(true);
+        std::vector<RGB> overlap_copy;
+        const std::vector<RGB>* source_pixels = &source->pixels;
+        if (destination == source) {
+            overlap_copy = source->pixels;
+            source_pixels = &overlap_copy;
+        }
+        size_t count = static_cast<size_t>(sx1 - sx0);
+        for (int64_t sy = sy0; sy < sy1; ++sy) {
+            size_t src_offset = static_cast<size_t>(sy) * static_cast<size_t>(source->width) + static_cast<size_t>(sx0);
+            size_t dst_offset = static_cast<size_t>(y + sy) * static_cast<size_t>(destination->width) + static_cast<size_t>(x + sx0);
+            std::copy_n(source_pixels->begin() + static_cast<std::ptrdiff_t>(src_offset), count,
+                        destination->pixels.begin() + static_cast<std::ptrdiff_t>(dst_offset));
+        }
+        return Value(true);
+    }));
+    (*module)["crop"] = Value(NativeFn([](const std::vector<Value>& args, const SourceLocation&) -> Value {
+        if (args.size() != 5) throw std::runtime_error("image.crop(image, x, y, width, height) expects an image and integer rectangle.");
+        auto source = require_image(args[0]);
+        int64_t x = draw_coordinate(args[1], "x"), y = draw_coordinate(args[2], "y");
+        int64_t width = draw_coordinate(args[3], "width"), height = draw_coordinate(args[4], "height");
+        if (x < 0 || y < 0 || width <= 0 || height <= 0 || x + width > source->width || y + height > source->height) {
+            throw std::runtime_error("Crop rectangle must have positive dimensions and lie entirely inside the image.");
+        }
+        auto output = std::make_shared<ImageVal>();
+        output->width = width;
+        output->height = height;
+        output->pixels.resize(static_cast<size_t>(width) * static_cast<size_t>(height));
+        size_t count = static_cast<size_t>(width);
+        for (int64_t row = 0; row < height; ++row) {
+            size_t src_offset = static_cast<size_t>(y + row) * static_cast<size_t>(source->width) + static_cast<size_t>(x);
+            size_t dst_offset = static_cast<size_t>(row) * count;
+            std::copy_n(source->pixels.begin() + static_cast<std::ptrdiff_t>(src_offset), count,
+                        output->pixels.begin() + static_cast<std::ptrdiff_t>(dst_offset));
+        }
+        return Value(std::move(output));
+    }));
+    (*module)["resize_nearest"] = Value(NativeFn([](const std::vector<Value>& args, const SourceLocation&) -> Value {
+        if (args.size() != 3 || !args[1].is_int() || !args[2].is_int()) {
+            throw std::runtime_error("image.resize_nearest(image, width, height) expects positive integer dimensions.");
+        }
+        auto source = require_image(args[0]);
+        int64_t width = std::get<int64_t>(args[1].data), height = std::get<int64_t>(args[2].data);
+        constexpr uint64_t max_pixels = 16ULL * 1024ULL * 1024ULL;
+        if (width <= 0 || height <= 0 || static_cast<uint64_t>(width) > max_pixels / static_cast<uint64_t>(height)) {
+            throw std::runtime_error("Resized image dimensions must be positive and contain no more than 16,777,216 pixels.");
+        }
+        auto output = std::make_shared<ImageVal>();
+        output->width = width;
+        output->height = height;
+        output->pixels.resize(static_cast<size_t>(width) * static_cast<size_t>(height));
+        for (int64_t y = 0; y < height; ++y) {
+            int64_t source_y = static_cast<int64_t>(static_cast<uint64_t>(y) * static_cast<uint64_t>(source->height) / static_cast<uint64_t>(height));
+            for (int64_t x = 0; x < width; ++x) {
+                int64_t source_x = static_cast<int64_t>(static_cast<uint64_t>(x) * static_cast<uint64_t>(source->width) / static_cast<uint64_t>(width));
+                output->pixels[static_cast<size_t>(y) * static_cast<size_t>(width) + static_cast<size_t>(x)] =
+                    source->pixels[static_cast<size_t>(source_y) * static_cast<size_t>(source->width) + static_cast<size_t>(source_x)];
+            }
+        }
+        return Value(std::move(output));
+    }));
+    (*module)["invert"] = Value(NativeFn([](const std::vector<Value>& args, const SourceLocation&) -> Value {
+        if (args.size() != 1) throw std::runtime_error("image.invert(image) expects one image.");
+        auto output = std::make_shared<ImageVal>(*require_image(args[0]));
+        for (auto& pixel : output->pixels) for (auto& channel : pixel) channel = static_cast<uint8_t>(255 - channel);
+        return Value(std::move(output));
+    }));
+    (*module)["grayscale"] = Value(NativeFn([](const std::vector<Value>& args, const SourceLocation&) -> Value {
+        if (args.size() != 1) throw std::runtime_error("image.grayscale(image) expects one image.");
+        auto output = std::make_shared<ImageVal>(*require_image(args[0]));
+        for (auto& pixel : output->pixels) {
+            uint8_t gray = static_cast<uint8_t>(std::lround(0.299 * pixel[0] + 0.587 * pixel[1] + 0.114 * pixel[2]));
+            pixel = {gray, gray, gray};
+        }
+        return Value(std::move(output));
+    }));
+    (*module)["save_ppm"] = Value(NativeFn([](const std::vector<Value>& args, const SourceLocation&) -> Value {
+        if (args.size() != 2 || !args[1].is_string()) throw std::runtime_error("image.save_ppm(image, path) expects an image and a path string.");
+        auto image = require_image(args[0]);
+        const std::string& path = std::get<std::string>(args[1].data);
+        std::ofstream out(path, std::ios::binary);
+        if (!out) throw std::runtime_error("Could not open image output path: " + path);
+        out << "P6\n" << image->width << " " << image->height << "\n255\n";
+        for (const auto& pixel : image->pixels) out.write(reinterpret_cast<const char*>(pixel.data()), 3);
+        if (!out) throw std::runtime_error("Failed while writing PPM image: " + path);
+        return Value(true);
+    }));
+    return module;
+}
+
+MapPtr create_memory_module() {
+    auto m = std::make_shared<std::unordered_map<std::string, Value>>();
+    (*m)["alloc"] = Value(NativeFn([](const std::vector<Value>& args, const SourceLocation&) -> Value {
+        if (args.size() != 1) throw std::runtime_error("memory.alloc(value) expects one value.");
+        auto ptr = std::make_shared<PointerVal>();
+        ptr->value = std::make_shared<Value>(args[0]);
+        return Value(std::move(ptr));
+    }));
+    (*m)["read"] = Value(NativeFn([](const std::vector<Value>& args, const SourceLocation&) -> Value {
+        if (args.size() != 1 || !std::holds_alternative<std::shared_ptr<PointerVal>>(args[0].data)) {
+            throw std::runtime_error("memory.read(pointer) expects one valid pointer.");
+        }
+        auto ptr = std::get<std::shared_ptr<PointerVal>>(args[0].data);
+        if (!ptr || !ptr->value) throw std::runtime_error("Cannot read an empty pointer.");
+        return *ptr->value;
+    }));
+    (*m)["write"] = Value(NativeFn([](const std::vector<Value>& args, const SourceLocation&) -> Value {
+        if (args.size() != 2 || !std::holds_alternative<std::shared_ptr<PointerVal>>(args[0].data)) {
+            throw std::runtime_error("memory.write(pointer, value) expects a pointer and a value.");
+        }
+        auto ptr = std::get<std::shared_ptr<PointerVal>>(args[0].data);
+        if (!ptr || !ptr->value) throw std::runtime_error("Cannot write through an empty pointer.");
+        *ptr->value = args[1];
+        return args[1];
+    }));
+    return m;
+}
+MapPtr create_web_module() {
+    auto m = std::make_shared<std::unordered_map<std::string, Value>>();
+
+    (*m)["serve_once"] = Value(NativeFn([](const std::vector<Value>& args, const SourceLocation&) -> Value {
+        if (args.size() > 2 || (!args.empty() && !args[0].is_int()) ||
+            (args.size() == 2 && !args[1].is_string()))
+            throw std::runtime_error("web.serve_once(port=8080, body=...) expects an optional integer port and string body.");
+        const int64_t port_value = args.empty() ? 8080 : std::get<int64_t>(args[0].data);
+        if (port_value < 1 || port_value > 65535) throw std::runtime_error("web.serve_once() port must be from 1 to 65535.");
+        const int port = static_cast<int>(port_value);
+        std::string body = args.size() == 2 ? std::get<std::string>(args[1].data) : "Hello from PNH Web Engine!";
+#ifdef _WIN32
+        ensure_wsa();
+        SOCKET srv = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        if (srv == INVALID_SOCKET) throw std::runtime_error("Failed to create socket.");
+
+        int opt = 1;
+        setsockopt(srv, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&opt), sizeof(opt));
+
+        sockaddr_in addr{};
+        addr.sin_family = AF_INET;
+        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        addr.sin_port = htons(static_cast<uint16_t>(port));
+
+        if (bind(srv, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == SOCKET_ERROR ||
+            listen(srv, 4) == SOCKET_ERROR) {
+            closesocket(srv);
+            throw std::runtime_error("Failed to bind/listen on port " + std::to_string(port));
+        }
+
+        SOCKET client = accept(srv, nullptr, nullptr);
+        if (client != INVALID_SOCKET) {
+            char buf[1024]{};
+            recv(client, buf, sizeof(buf) - 1, 0);
+            std::string resp = "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\n"
+                               "Content-Length: " + std::to_string(body.size()) +
+                               "\r\nConnection: close\r\n\r\n" + body;
+            const bool sent = socket_send_all(client, resp.data(), resp.size());
+            closesocket(client);
+            if (!sent) { closesocket(srv); throw std::runtime_error("Failed to send the complete HTTP response."); }
+        } else {
+            closesocket(srv);
+            throw std::runtime_error("Failed to accept an HTTP client.");
+        }
+        closesocket(srv);
+        return Value(true);
+#else
+        throw std::runtime_error("web.serve_once() is currently available only on Windows.");
+#endif
+    }));
+
+    (*m)["get"] = Value(NativeFn([](const std::vector<Value>& args, const SourceLocation&) -> Value {
+        if (args.size() != 3 || !args[0].is_string() || !args[1].is_int() || !args[2].is_string()) {
+            throw std::runtime_error("web.get(host, port, path) expects (str, int, str).");
+        }
+        std::string host = std::get<std::string>(args[0].data);
+        const int64_t port_value = std::get<int64_t>(args[1].data);
+        if (port_value < 1 || port_value > 65535) throw std::runtime_error("web.get() port must be from 1 to 65535.");
+        int port = static_cast<int>(port_value);
+        std::string path = std::get<std::string>(args[2].data);
+        if (path.empty() || path.front() != '/' || path.find_first_of("\r\n") != std::string::npos)
+            throw std::runtime_error("web.get() path must start with '/' and contain no line breaks.");
+#ifdef _WIN32
+        ensure_wsa();
+        SOCKET sock = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        if (sock == INVALID_SOCKET) throw std::runtime_error("Socket creation failed.");
+
+        sockaddr_in addr{};
+        addr.sin_family = AF_INET;
+        addr.sin_port = htons(static_cast<uint16_t>(port));
+        if (inet_pton(AF_INET, host.c_str(), &addr.sin_addr) <= 0) {
+            closesocket(sock);
+            throw std::runtime_error("Invalid IPv4 host: " + host);
+        }
+
+        if (connect(sock, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == SOCKET_ERROR) {
+            closesocket(sock);
+            throw std::runtime_error("Connection failed to " + host + ":" + std::to_string(port));
+        }
+
+        const DWORD timeout_ms = 15000;
+        setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout_ms), sizeof(timeout_ms));
+        setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&timeout_ms), sizeof(timeout_ms));
+
+        std::string req = "GET " + path + " HTTP/1.1\r\nHost: " + host + "\r\nConnection: close\r\n\r\n";
+        if (!socket_send_all(sock, req.data(), req.size())) {
+            closesocket(sock);
+            throw std::runtime_error("Failed to send the complete HTTP request.");
+        }
+
+        std::string raw;
+        char buf[2048];
+        int n = 0;
+        constexpr size_t max_response_size = 16U * 1024U * 1024U;
+        while ((n = recv(sock, buf, sizeof(buf), 0)) > 0) {
+            if (raw.size() + static_cast<size_t>(n) > max_response_size) {
+                closesocket(sock);
+                throw std::runtime_error("HTTP response exceeds the 16 MiB limit.");
+            }
+            raw.append(buf, n);
+        }
+        closesocket(sock);
+        if (n == SOCKET_ERROR) throw std::runtime_error("Failed while receiving the HTTP response.");
+
+        auto pos = raw.find("\r\n\r\n");
+        if (pos != std::string::npos) return Value(raw.substr(pos + 4));
+        return Value(raw);
+#else
+        throw std::runtime_error("web.get() is currently available only on Windows.");
+#endif
+    }));
+
+    return m;
+}
+
+} // namespace
+
+bool register_builtin_module(const std::string& module_path,
+                             std::shared_ptr<Environment> env,
+                             const SourceLocation&) {
+    if (module_path == "memory") {
+        env->define("memory", Value(create_memory_module()), false);
+        return true;
+    }
+    if (module_path == "str") {
+        env->define("str", Value(create_str_module()), false);
+        return true;
+    }
+    if (module_path == "math") {
+        env->define("math", Value(create_math_module()), false);
+        return true;
+    }
+    if (module_path == "machine") {
+        env->define("machine", Value(create_machine_module()), false);
+        return true;
+    }
+    if (module_path == "tensor" || module_path == "ai.tensor") {
+        env->define("tensor", Value(create_tensor_module()), false);
+        return true;
+    }
+    if (module_path == "color") {
+        env->define("color", Value(create_color_module()), false);
+        return true;
+    }
+    if (module_path == "image") {
+        env->define("image", Value(create_image_module()), false);
+        return true;
+    }
+    if (module_path == "color") {
+        env->define("color", Value(create_color_module()), false);
+        return true;
+    }
+    if (module_path == "image") {
+        env->define("image", Value(create_image_module()), false);
+        return true;
+    }
+    if (module_path == "fs") {
+        env->define("fs", Value(create_fs_module()), false);
+        return true;
+    }
+    if (module_path == "web" || module_path == "net.http") {
+        env->define("web", Value(create_web_module()), false);
+        return true;
+    }
+    return false;
+}
+
+} // namespace pnh

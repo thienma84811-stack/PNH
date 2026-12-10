@@ -1,0 +1,8 @@
+# Core string handling in PNH. Case conversion currently targets ASCII letters.
+use str
+raw = "  build with PNH  "
+clean = str.trim(raw)
+words = str.split(clean, " ")
+print(str.upper(clean))
+print(str.join(words, "-"))
+print(str.replace(clean, "PNH", "Black Panther"))
