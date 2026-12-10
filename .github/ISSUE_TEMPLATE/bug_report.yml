@@ -1,0 +1,47 @@
+name: Bug report
+description: Report a reproducible problem in PNH
+title: "bug: "
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: "Thanks for helping improve PNH. Remove private information from logs before posting."
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Describe what you expected and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Smallest program and command to reproduce
+      description: Paste a minimal .pnh example and the exact command.
+      render: text
+    validations:
+      required: true
+  - type: input
+    id: revision
+    attributes:
+      label: PNH commit or release
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: OS and compiler version
+      description: Include Windows version and output of g++ --version.
+    validations:
+      required: true
+  - type: dropdown
+    id: mode
+    attributes:
+      label: How did you run it?
+      options:
+        - Default pnh run
+        - --interp
+        - pnh check
+        - Other
+    validations:
+      required: true

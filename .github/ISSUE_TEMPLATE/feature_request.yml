@@ -1,0 +1,26 @@
+name: Feature idea
+description: Suggest a focused improvement to PNH
+title: "idea: "
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: "Small, specific proposals are easiest to discuss. PNH is an early alpha project."
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem would this solve?
+      description: Describe the use case, not only the proposed syntax.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What would you like to happen?
+    validations:
+      required: true
+  - type: textarea
+    id: example
+    attributes:
+      label: Example code or workflow
+      render: text

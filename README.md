@@ -1,5 +1,9 @@
 # PNH — Black Panther
 
+**A small experimental language for exploring CPU-based data and numerical computing.** PNH is an alpha project: its compiler and runtime are written in C++20, and several modules currently work only in the interpreter. It is a learning and experimentation project, not yet a production-ready or independently verified high-performance alternative.
+
+🌐 **Project page:** [PNH language](https://thienma84811-stack.github.io/PNH/) · [Publishing setup](docs/PUBLISHING.md) · **Start here:** [Vietnamese](docs/GETTING_STARTED.md) · [English](docs/GETTING_STARTED.en.md) · **Contribute:** [CONTRIBUTING.md](CONTRIBUTING.md) · [Growth plan](docs/GROWTH_PLAN.md)
+
 **Guides:** [Getting started (English)](docs/GETTING_STARTED.en.md) · [Hướng dẫn bắt đầu (Tiếng Việt)](docs/GETTING_STARTED.md) · [Syntax proposal (English)](docs/SYNTAX_PROPOSAL.en.md) · [Đề xuất cú pháp (Tiếng Việt)](docs/SYNTAX_PROPOSAL.md)
 
 ## New to PNH?
@@ -15,7 +19,7 @@ Here, `name` stores text and `print` displays it. The guides explain how to buil
 
 ## What is PNH?
 
-PNH is an experimental, general-purpose programming language. It has tools to read and check code, run it in an interpreter, or compile it to PNH bytecode and run it in the PNH virtual machine. The project's compiler and runtime are currently written in C++20. Some newer features only work in the interpreter.
+PNH is an experimental, general-purpose programming language. Its current focus is making CPU and numerical operations approachable in a small language. It can check source code, run it in an interpreter, or compile supported programs to PNH bytecode and run them in its virtual machine. The production compiler and runtime are currently written in C++20. Some newer features only work in the interpreter.
 
 ## Founder
 
