@@ -22,9 +22,16 @@ var active_clients: int = 0
 
 # Dạng khai báo có kiểu cũ vẫn được giữ và mặc định mutable
 port: int = 8080
+
+# Khai báo collection có kiểu phần tử
+var scores: list<float> = [0.12, 0.88]
+var confidence: map<str, float> = {"cat": 0.12, "dog": 0.88}
+scores[0] = 0.2
 ```
 
 `let` không cho phép gán lại tên biến sau khi khai báo; `var` cho phép gán lại. Cả hai yêu cầu giá trị khởi tạo. `const` vẫn là dạng khai báo hằng hiện có. Gán tên lần đầu không có từ khóa như `count = 0` tiếp tục được hỗ trợ để tương thích với các ví dụ cũ.
+
+`list<T>` khai báo kiểu phần tử; `map<K, V>` khai báo kiểu khóa và giá trị. Compiler suy luận kiểu từ literal, hỗ trợ truy xuất chỉ số có kiểu và kiểm tra kiểu khi cập nhật phần tử. Đây là kiểm tra tĩnh có giới hạn; giá trị `any` vẫn cho phép xử lý động và runtime chưa cưỡng chế generic ở thời điểm chạy.
 
 ## 2. Kiểu khai báo khác
 

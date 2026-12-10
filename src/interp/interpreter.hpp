@@ -141,6 +141,9 @@ private:
     DiagnosticEngine& diag_;
     std::shared_ptr<Environment> globals_;
     std::shared_ptr<Environment> env_;
+    uint64_t executed_steps_ = 0;
+    static constexpr uint64_t kStepLimit = 10000000;
+    void consume_step(const SourceLocation& loc);
 
     void register_builtins();
     void exec_stmt(const StmtPtr& stmt);

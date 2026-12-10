@@ -10,6 +10,12 @@
 - `examples/super_pnh.pnh` and expanded test suite (13/13 passing).
 
 ## Unreleased
+- Tuned `machine.parallel_sum` to keep lists up to 16,384 values sequential, cap worker count by useful chunk size, and validate/convert values once before threaded summation; tiled tensor transpose for cache locality and pre-sized tensor list conversion.
+- Added interpreter modules `random` (seed, random, uniform, randint, choice, shuffle, sample) and `stats` (mean, median, variance, stdev, min, max, normalize), with `examples/stdlib_random_stats.pnh`.
+- Added 19 interpreter-only standard modules: `json`, `csv`, `time`, `uuid`, `base64`, `url`, `hash`, `regex`, `path`, `env`, `log`, `validate`, `text`, `data`, `set`, `queue`, `stack`, `buffer`, and `compress`. The APIs are small and scoped; for example JSON currently stringifies values, CSV parses a row, and compression provides RLE string encoding.
+- Added `examples/ai_variables_50.pnh`, a runnable-style sample with 50 configured, typed variables spanning AI experiment settings, collections, tensors, and evaluation metrics.
+- Added generic `list<T>` and `map<K, V>` variable annotations with collection literal inference, numeric widening, typed indexing, and static checks for indexed updates.
+- Added compile-time diagnostics for known non-numeric operands in arithmetic expressions and unary negation (`PNH-E212`, `PNH-E213`); dynamic `any` values remain permitted.
 - Hardened .pnhc loading with file and section size limits, nesting limits, trailing-data rejection, and VM runtime guards for malformed operands, stack access, calls, and jump bounds.
 - Added checked int64 arithmetic, unary negation, bs, division/modulo edge handling, and range-checked float-to-int conversion in interpreter and VM; added typed function-call argument checks.
 - Hardened the experimental HTTP module with strict arguments and port/path validation, complete socket writes, receive timeouts, response-size limits, and explicit unsupported-platform errors.

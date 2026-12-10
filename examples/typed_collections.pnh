@@ -1,0 +1,11 @@
+# Typed collection variables for numeric and AI-oriented data.
+var scores: list<float> = [0.12, 0.88, 0.45]
+var labels: list<str> = ["cat", "dog", "bird"]
+var confidence: map<str, float> = {"cat": 0.12, "dog": 0.88}
+
+scores[0] = 0.2
+confidence["cat"] = scores[0]
+cat_confidence = confidence["cat"]
+
+print("Scores: {scores}")
+print("Cat confidence: {cat_confidence}")

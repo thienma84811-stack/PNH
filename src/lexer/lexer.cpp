@@ -341,19 +341,34 @@ void Lexer::scan_token() {
 void Lexer::scan_number() {
     SourceLocation loc = current_loc();
     std::string num;
+    std::string spelling;
     bool is_float = false;
 
     while (!is_at_end() && (std::isdigit(static_cast<unsigned char>(peek())) || peek() == '_')) {
         char c = advance();
+        spelling.push_back(c);
         if (c != '_') num.push_back(c);
     }
 
     if (peek() == '.' && std::isdigit(static_cast<unsigned char>(peek(1)))) {
         is_float = true;
-        num.push_back(advance());
+        spelling.push_back(advance());
+        num.push_back('.');
         while (!is_at_end() && (std::isdigit(static_cast<unsigned char>(peek())) || peek() == '_')) {
             char c = advance();
+            spelling.push_back(c);
             if (c != '_') num.push_back(c);
+        }
+    }
+
+    for (size_t i = 0; i < spelling.size(); ++i) {
+        if (spelling[i] == '_' &&
+            (i == 0 || i + 1 == spelling.size() ||
+             !std::isdigit(static_cast<unsigned char>(spelling[i - 1])) ||
+             !std::isdigit(static_cast<unsigned char>(spelling[i + 1])))) {
+            diag_.report("PNH-E008", loc, "Numeric separators must appear between digits.",
+                         "Use forms such as 1_000 or 3.14, without leading, trailing, or repeated separators.");
+            break;
         }
     }
 

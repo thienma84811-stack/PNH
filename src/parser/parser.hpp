@@ -16,6 +16,7 @@ private:
     std::vector<Token> tokens_;
     DiagnosticEngine& diag_;
     size_t pos_ = 0;
+    size_t expression_depth_ = 0;
 
     const Token& peek(size_t offset = 0) const;
     const Token& previous() const;

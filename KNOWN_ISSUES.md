@@ -8,5 +8,6 @@
 - **LANG-001:** Interpreter-only OOP, image, math, string, memory, and host modules do not all have VM parity. The type checker validates direct calls to declared functions, but member calls and builtin/module signatures remain partial.
 - **LANG-002:** Runtime display of cyclic lists, maps, and class instances now detects recursion and truncates excessive nesting. The runtimes still use shared ownership without cycle collection, so programs that create reference cycles can retain memory until process exit.
 - **NET-001:** `web.get` is limited to numeric IPv4, plain HTTP, and a 16 MiB response cap; chunked transfer decoding, DNS, TLS, and keep-alive are not implemented. `web.serve_once` handles one loopback client synchronously.
+- **REGEX-001:** `regex.is_match` restricts pattern size and quantifiers to reduce catastrophic backtracking in `std::regex`; this is not a hard execution-time guarantee. Do not run untrusted patterns.
 - **CPU-001:** Large `tensor.matmul` uses row workers and AVX2/FMA dispatch when available, with AVX2/scalar fallbacks. The measured speedup applies to the specific microbenchmark in `TEST_REPORT.md`; it is not a general cross-language ranking.
 

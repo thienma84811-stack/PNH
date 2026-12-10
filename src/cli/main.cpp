@@ -10,7 +10,6 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
-#include <sstream>
 #include <string>
 
 #ifdef _WIN32
@@ -45,16 +44,21 @@ bool ends_with(const std::string& s, const std::string& suffix) {
 bool read_file(const std::string& path, std::string& out) {
     std::ifstream in(path, std::ios::binary);
     if (!in) return false;
-    std::ostringstream ss;
-    ss << in.rdbuf();
-    out = ss.str();
-    return true;
+    constexpr std::streamoff max_source_size = 64LL * 1024LL * 1024LL;
+    in.seekg(0, std::ios::end);
+    const std::streamoff size = in.tellg();
+    if (size < 0 || size > max_source_size) return false;
+    in.seekg(0, std::ios::beg);
+    if (!in) return false;
+    out.resize(static_cast<size_t>(size));
+    return size == 0 || static_cast<bool>(in.read(out.data(), size));
 }
 
 bool parse_and_check(const std::string& path, pnh::DiagnosticEngine& diag, pnh::Program& out_prog) {
     std::string source;
     if (!read_file(path, source)) {
-        std::cerr << "Error [PNH-E000]: Cannot open file '" << path << "'.\n";
+        std::cerr << "Error [PNH-E000]: Cannot read source file '" << path
+                  << "' (missing, unreadable, or larger than 64 MiB).\n";
         return false;
     }
 
@@ -129,6 +133,23 @@ int build_bytecode(const std::string& path, const std::string& out_file) {
 
     std::filesystem::path p(path);
     std::string target = out_file.empty() ? ("build/" + p.stem().string() + ".pnhc") : out_file;
+    std::error_code path_error;
+    const bool target_exists = std::filesystem::exists(target, path_error);
+    if (path_error) {
+        std::cerr << "Error [PNH-E421]: Cannot inspect output path '" << target << "': " << path_error.message() << "\n";
+        return 1;
+    }
+    if (target_exists) {
+        const bool same_file = std::filesystem::equivalent(path, target, path_error);
+        if (path_error) {
+            std::cerr << "Error [PNH-E421]: Cannot compare source and output paths: " << path_error.message() << "\n";
+            return 1;
+        }
+        if (same_file) {
+            std::cerr << "Error [PNH-E421]: Output path must not overwrite the source file.\n";
+            return 1;
+        }
+    }
     try {
         if (std::filesystem::path(target).has_parent_path()) {
             std::filesystem::create_directories(std::filesystem::path(target).parent_path());

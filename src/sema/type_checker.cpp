@@ -1,6 +1,51 @@
 #include "type_checker.hpp"
+#include <cctype>
 
 namespace pnh {
+namespace {
+
+std::optional<std::pair<std::string, std::vector<std::string>>> parse_generic_type(const std::string& type) {
+    const auto open = type.find('<');
+    if (open == std::string::npos || type.empty() || type.back() != '>') return std::nullopt;
+
+    const std::string base = type.substr(0, open);
+    std::vector<std::string> arguments;
+    auto append_argument = [&](size_t begin, size_t end) {
+        while (begin < end && std::isspace(static_cast<unsigned char>(type[begin]))) ++begin;
+        while (end > begin && std::isspace(static_cast<unsigned char>(type[end - 1]))) --end;
+        arguments.push_back(type.substr(begin, end - begin));
+    };
+    size_t start = open + 1;
+    int depth = 0;
+    for (size_t i = start; i < type.size() - 1; ++i) {
+        if (type[i] == '<') ++depth;
+        else if (type[i] == '>') --depth;
+        else if (type[i] == ',' && depth == 0) {
+            append_argument(start, i);
+            start = i + 1;
+        }
+    }
+    if (start >= type.size() - 1) return std::nullopt;
+    append_argument(start, type.size() - 1);
+    return std::make_pair(base, std::move(arguments));
+}
+
+std::string common_element_type(const std::vector<std::string>& types) {
+    if (types.empty()) return "any";
+    std::string common = types.front();
+    for (size_t i = 1; i < types.size(); ++i) {
+        if (types[i] == common) continue;
+        if ((common == "int" && types[i] == "float") ||
+            (common == "float" && types[i] == "int")) {
+            common = "float";
+        } else {
+            return "any";
+        }
+    }
+    return common;
+}
+
+} // namespace
 
 TypeChecker::TypeChecker(DiagnosticEngine& diag) : diag_(diag) {
     push_scope();
@@ -54,6 +99,21 @@ bool TypeChecker::is_numeric(const std::string& t) const {
 bool TypeChecker::types_compatible(const std::string& expected, const std::string& actual) const {
     if (expected == "any" || actual == "any") return true;
     if (expected == actual) return true;
+    auto expected_generic = parse_generic_type(expected);
+    auto actual_generic = parse_generic_type(actual);
+    if (expected_generic && actual_generic &&
+        expected_generic->first == actual_generic->first &&
+        expected_generic->second.size() == actual_generic->second.size()) {
+        for (size_t i = 0; i < expected_generic->second.size(); ++i) {
+            if (!types_compatible(expected_generic->second[i], actual_generic->second[i])) return false;
+        }
+        return true;
+    }
+    // An unparameterized collection intentionally means its element types are dynamic.
+    if (expected == "list" && actual_generic && actual_generic->first == "list") return true;
+    if (actual == "list" && expected_generic && expected_generic->first == "list") return true;
+    if (expected == "map" && actual_generic && actual_generic->first == "map") return true;
+    if (actual == "map" && expected_generic && expected_generic->first == "map") return true;
     if ((expected == "float" || expected == "float32") && actual == "int") return true;
     return false;
 }
@@ -172,6 +232,10 @@ void TypeChecker::check_stmt(const StmtPtr& stmt) {
         std::string iter_t = infer_expr(fs->iterable);
         push_scope();
         std::string elem_t = (iter_t == "range") ? "int" : "any";
+        if (auto generic = parse_generic_type(iter_t);
+            generic && generic->first == "list" && !generic->second.empty()) {
+            elem_t = generic->second.front();
+        }
         define(fs->var_name, SymbolInfo{elem_t, false, false, {}, ""});
         ++loop_depth_;
         check_block(fs->body, false);
@@ -252,16 +316,22 @@ std::string TypeChecker::infer_expr(const ExprPtr& expr) {
     }
 
     if (auto lst = std::dynamic_pointer_cast<ListExpr>(expr)) {
-        for (const auto& el : lst->elements) infer_expr(el);
-        return "list";
+        std::vector<std::string> element_types;
+        element_types.reserve(lst->elements.size());
+        for (const auto& el : lst->elements) element_types.push_back(infer_expr(el));
+        return "list<" + common_element_type(element_types) + ">";
     }
 
     if (auto mp = std::dynamic_pointer_cast<MapExpr>(expr)) {
+        std::vector<std::string> key_types;
+        std::vector<std::string> value_types;
+        key_types.reserve(mp->entries.size());
+        value_types.reserve(mp->entries.size());
         for (const auto& [k, v] : mp->entries) {
-            infer_expr(k);
-            infer_expr(v);
+            key_types.push_back(infer_expr(k));
+            value_types.push_back(infer_expr(v));
         }
-        return "map";
+        return "map<" + common_element_type(key_types) + ", " + common_element_type(value_types) + ">";
     }
 
     if (auto rng = std::dynamic_pointer_cast<RangeExpr>(expr)) {
@@ -289,6 +359,12 @@ std::string TypeChecker::infer_expr(const ExprPtr& expr) {
     if (auto u = std::dynamic_pointer_cast<UnaryExpr>(expr)) {
         std::string t = infer_expr(u->operand);
         if (u->op == "not") return "bool";
+        if (u->op == "-" && t != "any" && !is_numeric(t)) {
+            diag_.report("PNH-E212", u->loc,
+                         "Unary '-' requires a numeric value, got '" + t + "'.",
+                         "Convert the value to int or float before negating it.");
+            return "any";
+        }
         return t;
     }
 
@@ -306,6 +382,17 @@ std::string TypeChecker::infer_expr(const ExprPtr& expr) {
                              "Use str(...) or string interpolation \"{...}\".");
             }
             return "str";
+        }
+        if (b->op == "+" || b->op == "-" || b->op == "*" || b->op == "/" ||
+            b->op == "%") {
+            // Unknown values stay dynamic, but known incompatible operands should
+            // fail during checking instead of surfacing later as a runtime error.
+            if ((l != "any" && !is_numeric(l)) || (r != "any" && !is_numeric(r))) {
+                diag_.report("PNH-E213", b->loc,
+                             "Operator '" + b->op + "' requires numeric operands, got '" + l + "' and '" + r + "'.",
+                             "Use numeric values or convert the operands before applying this operator.");
+                return "any";
+            }
         }
         if (l == "float" || r == "float") return "float";
         if (l == "int" && r == "int") return "int";
@@ -333,8 +420,14 @@ std::string TypeChecker::infer_expr(const ExprPtr& expr) {
             }
             return sym->type_name;
         }
-        infer_expr(a->target);
-        return infer_expr(a->value);
+        const std::string target_type = infer_expr(a->target);
+        const std::string value_type = infer_expr(a->value);
+        if (target_type != "any" && !types_compatible(target_type, value_type)) {
+            diag_.report("PNH-E202", a->loc,
+                         "Cannot assign '" + value_type + "' to indexed value of type '" + target_type + "'.",
+                         "Assign a value matching the collection's element type.");
+        }
+        return target_type;
     }
 
     if (auto ca = std::dynamic_pointer_cast<CompoundAssignExpr>(expr)) {
@@ -354,8 +447,22 @@ std::string TypeChecker::infer_expr(const ExprPtr& expr) {
         } else {
             infer_expr(ca->target);
         }
-        infer_expr(ca->value);
-        return "any";
+        std::string target_t = "any";
+        if (auto v = std::dynamic_pointer_cast<VarExpr>(ca->target)) {
+            if (auto* sym = lookup(v->name)) target_t = sym->type_name;
+        }
+        std::string value_t = infer_expr(ca->value);
+        const bool numeric_pair = (target_t == "any" || is_numeric(target_t)) &&
+                                  (value_t == "any" || is_numeric(value_t));
+        const bool string_pair = ca->op == "+=" &&
+                                 (target_t == "any" || target_t == "str") &&
+                                 (value_t == "any" || value_t == "str");
+        if (!numeric_pair && !string_pair) {
+            diag_.report("PNH-E213", ca->loc,
+                         "Compound operator '" + ca->op + "' requires compatible numeric operands, got '" + target_t + "' and '" + value_t + "'.",
+                         "Use numeric values, or use '+=' with two strings to concatenate text.");
+        }
+        return target_t;
     }
 
     if (auto c = std::dynamic_pointer_cast<CallExpr>(expr)) {
@@ -393,8 +500,36 @@ std::string TypeChecker::infer_expr(const ExprPtr& expr) {
     }
 
     if (auto idx = std::dynamic_pointer_cast<IndexExpr>(expr)) {
-        infer_expr(idx->target);
-        infer_expr(idx->index);
+        const std::string target_type = infer_expr(idx->target);
+        const std::string index_type = infer_expr(idx->index);
+        if (target_type == "str") {
+            if (!types_compatible("int", index_type)) {
+                diag_.report("PNH-E214", idx->loc,
+                             "String indexes must be integers, got '" + index_type + "'.",
+                             "Use an integer index such as text[0].");
+            }
+            return "str";
+        }
+        const auto target_generic = parse_generic_type(target_type);
+        if (target_type == "list" || (target_generic && target_generic->first == "list")) {
+            if (!types_compatible("int", index_type)) {
+                diag_.report("PNH-E214", idx->loc,
+                             "List indexes must be integers, got '" + index_type + "'.",
+                             "Use an integer index such as values[0].");
+            }
+            return target_generic ? target_generic->second.front() : "any";
+        }
+        if (target_type == "map" || (target_generic && target_generic->first == "map")) {
+            const std::string key_type = target_generic && !target_generic->second.empty()
+                ? target_generic->second[0] : "any";
+            if (!types_compatible(key_type, index_type)) {
+                diag_.report("PNH-E215", idx->loc,
+                             "Map index expects key type '" + key_type + "', got '" + index_type + "'.",
+                             "Use a key matching the map's declared key type.");
+            }
+            return target_generic && target_generic->second.size() > 1
+                ? target_generic->second[1] : "any";
+        }
         return "any";
     }
 

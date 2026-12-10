@@ -269,6 +269,8 @@ std::string stringify_vm_value(const VMValue& value, std::unordered_set<const vo
         return oss.str();
     }
     if (value.is_string()) return std::get<std::string>(value.data);
+    if (const auto* range = std::get_if<VMRangeVal>(&value.data))
+        return std::to_string(range->start) + ".." + std::to_string(range->end);
     if (const auto* list_ptr = std::get_if<VMListPtr>(&value.data)) {
         if (!*list_ptr) return "[]";
         if (depth >= kMaxDisplayDepth) return "[...]";
@@ -329,23 +331,49 @@ void VirtualMachine::register_builtins() {
     }));
 
     globals_["len"] = VMValue(VMNativeFn([](const std::vector<VMValue>& args) -> VMValue {
-        if (args.size() != 1) return VMValue(int64_t{0});
+        if (args.size() != 1) throw std::runtime_error("len() expects exactly 1 argument.");
         if (args[0].is_string()) return VMValue(static_cast<int64_t>(std::get<std::string>(args[0].data).size()));
         if (std::holds_alternative<VMListPtr>(args[0].data)) {
-            return VMValue(static_cast<int64_t>(std::get<VMListPtr>(args[0].data)->size()));
+            const auto& list = std::get<VMListPtr>(args[0].data);
+            if (!list) throw std::runtime_error("len() received an invalid list.");
+            return VMValue(static_cast<int64_t>(list->size()));
         }
         if (std::holds_alternative<VMMapPtr>(args[0].data)) {
-            return VMValue(static_cast<int64_t>(std::get<VMMapPtr>(args[0].data)->size()));
+            const auto& map = std::get<VMMapPtr>(args[0].data);
+            if (!map) throw std::runtime_error("len() received an invalid map.");
+            return VMValue(static_cast<int64_t>(map->size()));
         }
-        return VMValue(int64_t{0});
+        throw std::runtime_error("len() is not supported for this value type.");
     }));
 
     globals_["str"] = VMValue(VMNativeFn([](const std::vector<VMValue>& args) -> VMValue {
-        return args.empty() ? VMValue(std::string("")) : VMValue(args[0].to_string());
+        if (args.size() != 1) throw std::runtime_error("str() expects exactly 1 argument.");
+        return VMValue(args[0].to_string());
+    }));
+
+    globals_["type"] = VMValue(VMNativeFn([](const std::vector<VMValue>& args) -> VMValue {
+        if (args.size() != 1) throw std::runtime_error("type() expects exactly 1 argument.");
+        const auto& value = args[0];
+        if (value.is_none()) return VMValue(std::string("none"));
+        if (value.is_bool()) return VMValue(std::string("bool"));
+        if (value.is_int()) return VMValue(std::string("int"));
+        if (value.is_float()) return VMValue(std::string("float"));
+        if (value.is_string()) return VMValue(std::string("str"));
+        if (std::holds_alternative<VMRangeVal>(value.data)) return VMValue(std::string("range"));
+        if (std::holds_alternative<VMListPtr>(value.data)) return VMValue(std::string("list"));
+        if (std::holds_alternative<VMMapPtr>(value.data)) return VMValue(std::string("map"));
+        return VMValue(std::string("func"));
+    }));
+
+    globals_["range"] = VMValue(VMNativeFn([](const std::vector<VMValue>& args) -> VMValue {
+        if (args.size() == 1 && args[0].is_int()) return VMValue(VMRangeVal{0, std::get<int64_t>(args[0].data)});
+        if (args.size() == 2 && args[0].is_int() && args[1].is_int())
+            return VMValue(VMRangeVal{std::get<int64_t>(args[0].data), std::get<int64_t>(args[1].data)});
+        throw std::runtime_error("range() expects 1 or 2 integer arguments.");
     }));
 
     globals_["int"] = VMValue(VMNativeFn([](const std::vector<VMValue>& args) -> VMValue {
-        if (args.empty()) return VMValue(int64_t{0});
+        if (args.size() != 1) throw std::runtime_error("int() expects exactly 1 argument.");
         if (args[0].is_int()) return args[0];
         if (args[0].is_float()) {
             int64_t converted = 0;
@@ -353,20 +381,33 @@ void VirtualMachine::register_builtins() {
                 throw std::runtime_error("Float is outside the supported int64 range.");
             return VMValue(converted);
         }
-        if (args[0].is_string()) return VMValue(static_cast<int64_t>(std::stoll(std::get<std::string>(args[0].data))));
-        return VMValue(int64_t{0});
+        if (args[0].is_bool()) return VMValue(static_cast<int64_t>(std::get<bool>(args[0].data) ? 1 : 0));
+        if (args[0].is_string()) {
+            const auto& text = std::get<std::string>(args[0].data);
+            size_t parsed = 0;
+            const int64_t value = std::stoll(text, &parsed);
+            if (parsed != text.size()) throw std::runtime_error("Cannot convert string to int: trailing characters.");
+            return VMValue(value);
+        }
+        throw std::runtime_error("Cannot convert this value type to int.");
     }));
 
     globals_["float"] = VMValue(VMNativeFn([](const std::vector<VMValue>& args) -> VMValue {
-        if (args.empty()) return VMValue(0.0);
+        if (args.size() != 1) throw std::runtime_error("float() expects exactly 1 argument.");
         if (args[0].is_float()) return args[0];
         if (args[0].is_int()) return VMValue(static_cast<double>(std::get<int64_t>(args[0].data)));
-        if (args[0].is_string()) return VMValue(std::stod(std::get<std::string>(args[0].data)));
-        return VMValue(0.0);
+        if (args[0].is_string()) {
+            const auto& text = std::get<std::string>(args[0].data);
+            size_t parsed = 0;
+            const double value = std::stod(text, &parsed);
+            if (parsed != text.size()) throw std::runtime_error("Cannot convert string to float: trailing characters.");
+            return VMValue(value);
+        }
+        throw std::runtime_error("Cannot convert this value type to float.");
     }));
 
     globals_["abs"] = VMValue(VMNativeFn([](const std::vector<VMValue>& args) -> VMValue {
-        if (args.empty()) return VMValue(int64_t{0});
+        if (args.size() != 1) throw std::runtime_error("abs() expects exactly 1 argument.");
         if (args[0].is_int()) {
             int64_t result = 0;
             if (!checked_abs_int64(std::get<int64_t>(args[0].data), result))
@@ -374,7 +415,46 @@ void VirtualMachine::register_builtins() {
             return VMValue(result);
         }
         if (args[0].is_float()) return VMValue(std::abs(std::get<double>(args[0].data)));
-        return VMValue(int64_t{0});
+        throw std::runtime_error("abs() expects a numeric value.");
+    }));
+
+    const auto numeric_extreme = [](const std::vector<VMValue>& args, bool want_min) -> VMValue {
+        if (args.empty()) throw std::runtime_error("min()/max() expects at least one number.");
+        std::vector<VMValue> values;
+        if (args.size() == 1 && std::holds_alternative<VMListPtr>(args[0].data)) {
+            const auto& list = std::get<VMListPtr>(args[0].data);
+            if (!list || list->empty()) throw std::runtime_error("min()/max() does not accept an empty list.");
+            values = *list;
+        } else values = args;
+        const VMValue* best = nullptr;
+        double best_number = 0.0;
+        for (const auto& value : values) {
+            if (!value.is_int() && !value.is_float()) throw std::runtime_error("min()/max() expects only numbers.");
+            const double number = value.is_int() ? static_cast<double>(std::get<int64_t>(value.data)) : std::get<double>(value.data);
+            if (std::isnan(number)) throw std::runtime_error("min()/max() does not accept NaN.");
+            if (!best || (want_min ? number < best_number : number > best_number)) { best = &value; best_number = number; }
+        }
+        return *best;
+    };
+    globals_["min"] = VMValue(VMNativeFn([numeric_extreme](const std::vector<VMValue>& args) { return numeric_extreme(args, true); }));
+    globals_["max"] = VMValue(VMNativeFn([numeric_extreme](const std::vector<VMValue>& args) { return numeric_extreme(args, false); }));
+
+    globals_["push"] = VMValue(VMNativeFn([](const std::vector<VMValue>& args) -> VMValue {
+        if (args.size() != 2 || !std::holds_alternative<VMListPtr>(args[0].data))
+            throw std::runtime_error("push(list, value) expects a list and a value.");
+        const auto& list = std::get<VMListPtr>(args[0].data);
+        if (!list) throw std::runtime_error("push() received an invalid list.");
+        list->push_back(args[1]);
+        return VMValue();
+    }));
+
+    globals_["input"] = VMValue(VMNativeFn([](const std::vector<VMValue>& args) -> VMValue {
+        if (args.size() > 1) throw std::runtime_error("input() accepts at most one prompt.");
+        if (!args.empty()) std::cout << args[0].to_string();
+        std::string line;
+        if (!std::getline(std::cin, line) && !std::cin.eof())
+            throw std::runtime_error("input() failed while reading standard input.");
+        return VMValue(std::move(line));
     }));
 
     globals_["clock_ms"] = VMValue(VMNativeFn([](const std::vector<VMValue>&) -> VMValue {
@@ -400,8 +480,10 @@ bool VirtualMachine::run(const FunctionProto& main_fn) {
         return false;
     }
 
+    stack_.reserve(std::min({limits_.max_stack_values, main_fn.chunk->code.size() + size_t{1}, size_t{4096}}));
+    frames_.reserve(std::min(limits_.max_call_depth, size_t{64}));
     push(VMValue(main_fn));
-    frames_.push_back({main_fn, 0, 0});
+    frames_.push_back({main_fn, 0, 0, &instruction_starts.at(main_fn.chunk.get())});
     uint64_t remaining_instructions = limits_.instruction_budget;
 
     try {
@@ -419,8 +501,8 @@ bool VirtualMachine::run(const FunctionProto& main_fn) {
             return false;
         }
         --remaining_instructions;
-        const auto starts_it = instruction_starts.find(frame.fn.chunk.get());
-        if (starts_it == instruction_starts.end() || !starts_it->second[frame.ip])
+        if (!frame.instruction_boundaries || frame.ip >= frame.instruction_boundaries->size() ||
+            !(*frame.instruction_boundaries)[frame.ip])
             throw std::runtime_error("Malformed bytecode: instruction pointer is not at an instruction boundary.");
 
         OpCode op = static_cast<OpCode>(code[frame.ip++]);
@@ -686,14 +768,23 @@ bool VirtualMachine::run(const FunctionProto& main_fn) {
                         args.push_back(std::move(stack_[i]));
                     }
                     stack_.resize(callee_idx);
-                    push(std::get<VMNativeFn>(callee.data)(args));
+                    try {
+                        push(std::get<VMNativeFn>(callee.data)(args));
+                    } catch (const std::exception& err) {
+                        diag_.report("PNH-E321", {"<vm>", current_line(frame), 1},
+                                     std::string("Runtime error in built-in function: ") + err.what());
+                        return false;
+                    }
                 } else if (std::holds_alternative<FunctionProto>(callee.data)) {
                     const auto& fn = std::get<FunctionProto>(callee.data);
                     if (fn.arity != static_cast<int>(arg_count))
                         throw std::runtime_error("Function '" + fn.name + "' called with the wrong number of arguments.");
                     if (frames_.size() >= limits_.max_call_depth)
                         throw std::runtime_error("Execution limit exceeded: maximum call depth reached.");
-                    frames_.push_back({fn, 0, callee_idx});
+                    auto boundary_it = instruction_starts.find(fn.chunk.get());
+                    if (boundary_it == instruction_starts.end())
+                        throw std::runtime_error("Malformed bytecode: function chunk was not validated.");
+                    frames_.push_back({fn, 0, callee_idx, &boundary_it->second});
                 } else {
                     diag_.report("PNH-E412", {"<vm>", 0, 1}, "Attempted to call a non-callable value.");
                     return false;

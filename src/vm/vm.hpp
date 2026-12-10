@@ -21,6 +21,10 @@ struct VMLimits {
 };
 
 struct VMValue;
+struct VMRangeVal {
+    int64_t start = 0;
+    int64_t end = 0;
+};
 using VMListPtr = std::shared_ptr<std::vector<VMValue>>;
 using VMMapPtr = std::shared_ptr<std::unordered_map<std::string, VMValue>>;
 using VMNativeFn = std::function<VMValue(const std::vector<VMValue>&)>;
@@ -32,6 +36,7 @@ struct VMValue {
         int64_t,
         double,
         std::string,
+        VMRangeVal,
         VMListPtr,
         VMMapPtr,
         FunctionProto,
@@ -46,6 +51,7 @@ struct VMValue {
     VMValue(int64_t i) : data(i) {}
     VMValue(double d) : data(d) {}
     VMValue(std::string s) : data(std::move(s)) {}
+    VMValue(VMRangeVal r) : data(r) {}
     VMValue(VMListPtr l) : data(std::move(l)) {}
     VMValue(VMMapPtr m) : data(std::move(m)) {}
     VMValue(FunctionProto f) : data(std::move(f)) {}
@@ -70,6 +76,7 @@ private:
         FunctionProto fn;
         size_t ip = 0;
         size_t slot_base = 0;
+        const std::vector<uint8_t>* instruction_boundaries = nullptr;
     };
 
     DiagnosticEngine& diag_;

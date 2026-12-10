@@ -10,11 +10,19 @@
 #include <fstream>
 #include <functional>
 #include <iomanip>
+#include <iostream>
 #include <limits>
+#include <mutex>
+#include <numeric>
+#include <random>
 #include <sstream>
 #include <stdexcept>
 #include <thread>
 #include <utility>
+#include <filesystem>
+#include <regex>
+#include <ctime>
+#include <cstdio>
 
 #if (defined(__x86_64__) || defined(__i386__)) && (defined(__GNUC__) || defined(__clang__))
 #include <immintrin.h>
@@ -40,6 +48,22 @@ double val_as_double(const Value& v) {
     if (v.is_int()) return static_cast<double>(std::get<int64_t>(v.data));
     if (v.is_float()) return std::get<double>(v.data);
     throw std::runtime_error("Expected numeric value.");
+}
+
+std::vector<double> read_numeric_list(const Value& value, const char* module_function) {
+    if (!std::holds_alternative<ListPtr>(value.data)) {
+        throw std::runtime_error(std::string(module_function) + "() expects a list of numbers.");
+    }
+    const auto& list = *std::get<ListPtr>(value.data);
+    if (list.empty()) throw std::runtime_error(std::string(module_function) + "() does not accept an empty list.");
+    std::vector<double> values;
+    values.reserve(list.size());
+    for (const auto& item : list) {
+        const double number = val_as_double(item);
+        if (!std::isfinite(number)) throw std::runtime_error(std::string(module_function) + "() requires finite numbers.");
+        values.push_back(number);
+    }
+    return values;
 }
 
 #if PNH_HAS_X86_AVX2_DISPATCH
@@ -214,27 +238,39 @@ MapPtr create_machine_module() {
         }
         if (values.empty()) return Value(0.0);
 
-        // Thread startup dominates small inputs; keep this common case allocation-free and sequential.
-        constexpr size_t parallel_threshold = 1024;
-        if (values.size() <= parallel_threshold) {
+        // Thread startup dominates small inputs; keep them allocation-free and sequential.
+        constexpr size_t parallel_threshold = 16U * 1024U;
+        if (values.size() <= parallel_threshold || worker_count == 1) {
             double total = 0.0;
             for (const auto& value : values) total += numeric_value(value, "parallel_sum");
             return Value(total);
         }
-        worker_count = std::min(worker_count, values.size());
 
-        // Validate before launching workers so invalid input cannot leave partial work running.
-        for (const auto& value : values) (void)numeric_value(value, "parallel_sum");
+        // Convert and validate once on the caller thread, both avoiding exceptions escaping
+        // worker threads and removing repeated variant checks from the summation loop.
+        std::vector<double> numbers;
+        numbers.reserve(values.size());
+        for (const auto& value : values) numbers.push_back(numeric_value(value, "parallel_sum"));
+
+        // Keep each worker busy enough to amortize thread startup and scheduling overhead.
+        constexpr size_t min_items_per_worker = 16U * 1024U;
+        const size_t useful_workers = 1 + (numbers.size() - 1) / min_items_per_worker;
+        worker_count = std::min({worker_count, useful_workers, numbers.size()});
+        if (worker_count <= 1) {
+            double total = 0.0;
+            for (double value : numbers) total += value;
+            return Value(total);
+        }
 
         std::vector<double> partials(worker_count, 0.0);
         std::vector<std::jthread> workers;
         workers.reserve(worker_count);
         for (size_t worker = 0; worker < worker_count; ++worker) {
-            const size_t begin = values.size() * worker / worker_count;
-            const size_t end = values.size() * (worker + 1) / worker_count;
+            const size_t begin = numbers.size() * worker / worker_count;
+            const size_t end = numbers.size() * (worker + 1) / worker_count;
             workers.emplace_back([&, worker, begin, end]() {
                 double sum = 0.0;
-                for (size_t i = begin; i < end; ++i) sum += numeric_value(values[i], "parallel_sum");
+                for (size_t i = begin; i < end; ++i) sum += numbers[i];
                 partials[worker] = sum;
             });
         }
@@ -430,6 +466,128 @@ MapPtr create_str_module() {
     }));
     return m;
 }
+
+MapPtr create_random_module() {
+    auto m = std::make_shared<std::unordered_map<std::string, Value>>();
+    auto engine = std::make_shared<std::mt19937_64>(std::random_device{}());
+    auto engine_mutex = std::make_shared<std::mutex>();
+
+    (*m)["seed"] = Value(NativeFn([engine, engine_mutex](const std::vector<Value>& args, const SourceLocation&) -> Value {
+        if (args.size() != 1 || !args[0].is_int()) throw std::runtime_error("random.seed(value) expects one integer.");
+        std::lock_guard<std::mutex> lock(*engine_mutex);
+        engine->seed(static_cast<uint64_t>(std::get<int64_t>(args[0].data)));
+        return Value();
+    }));
+    (*m)["random"] = Value(NativeFn([engine, engine_mutex](const std::vector<Value>& args, const SourceLocation&) -> Value {
+        if (!args.empty()) throw std::runtime_error("random.random() takes no arguments.");
+        std::lock_guard<std::mutex> lock(*engine_mutex);
+        return Value(std::generate_canonical<double, 53>(*engine));
+    }));
+    (*m)["uniform"] = Value(NativeFn([engine, engine_mutex](const std::vector<Value>& args, const SourceLocation&) -> Value {
+        if (args.size() != 2) throw std::runtime_error("random.uniform(minimum, maximum) expects two numbers.");
+        const double low = val_as_double(args[0]), high = val_as_double(args[1]);
+        if (!std::isfinite(low) || !std::isfinite(high) || low > high)
+            throw std::runtime_error("random.uniform() requires finite bounds with minimum <= maximum.");
+        std::lock_guard<std::mutex> lock(*engine_mutex);
+        return Value(std::uniform_real_distribution<double>(low, high)(*engine));
+    }));
+    (*m)["randint"] = Value(NativeFn([engine, engine_mutex](const std::vector<Value>& args, const SourceLocation&) -> Value {
+        if (args.size() != 2 || !args[0].is_int() || !args[1].is_int())
+            throw std::runtime_error("random.randint(minimum, maximum) expects two integers.");
+        const int64_t low = std::get<int64_t>(args[0].data), high = std::get<int64_t>(args[1].data);
+        if (low > high) throw std::runtime_error("random.randint() minimum cannot exceed maximum.");
+        std::lock_guard<std::mutex> lock(*engine_mutex);
+        return Value(std::uniform_int_distribution<int64_t>(low, high)(*engine));
+    }));
+    (*m)["choice"] = Value(NativeFn([engine, engine_mutex](const std::vector<Value>& args, const SourceLocation&) -> Value {
+        if (args.size() != 1 || !std::holds_alternative<ListPtr>(args[0].data))
+            throw std::runtime_error("random.choice(values) expects one list.");
+        const auto& values = *std::get<ListPtr>(args[0].data);
+        if (values.empty()) throw std::runtime_error("random.choice() cannot choose from an empty list.");
+        std::lock_guard<std::mutex> lock(*engine_mutex);
+        return values[std::uniform_int_distribution<size_t>(0, values.size() - 1)(*engine)];
+    }));
+    (*m)["shuffle"] = Value(NativeFn([engine, engine_mutex](const std::vector<Value>& args, const SourceLocation&) -> Value {
+        if (args.size() != 1 || !std::holds_alternative<ListPtr>(args[0].data))
+            throw std::runtime_error("random.shuffle(values) expects one list.");
+        auto result = std::make_shared<std::vector<Value>>(*std::get<ListPtr>(args[0].data));
+        std::lock_guard<std::mutex> lock(*engine_mutex);
+        std::shuffle(result->begin(), result->end(), *engine);
+        return Value(std::move(result));
+    }));
+    (*m)["sample"] = Value(NativeFn([engine, engine_mutex](const std::vector<Value>& args, const SourceLocation&) -> Value {
+        if (args.size() != 2 || !std::holds_alternative<ListPtr>(args[0].data) || !args[1].is_int())
+            throw std::runtime_error("random.sample(values, count) expects a list and an integer count.");
+        auto values = *std::get<ListPtr>(args[0].data);
+        const int64_t count = std::get<int64_t>(args[1].data);
+        if (count < 0 || static_cast<uint64_t>(count) > values.size())
+            throw std::runtime_error("random.sample() count must be between zero and the list length.");
+        std::lock_guard<std::mutex> lock(*engine_mutex);
+        for (size_t i = 0; i < static_cast<size_t>(count); ++i) {
+            std::uniform_int_distribution<size_t> pick(i, values.size() - 1);
+            std::swap(values[i], values[pick(*engine)]);
+        }
+        values.resize(static_cast<size_t>(count));
+        return Value(std::make_shared<std::vector<Value>>(std::move(values)));
+    }));
+    return m;
+}
+
+MapPtr create_stats_module() {
+    auto m = std::make_shared<std::unordered_map<std::string, Value>>();
+    const auto reduce = [](const char* name, std::function<double(const std::vector<double>&)> operation) {
+        return Value(NativeFn([name, operation = std::move(operation)](const std::vector<Value>& args,
+                                                                       const SourceLocation&) -> Value {
+            if (args.size() != 1) throw std::runtime_error(std::string("stats.") + name + "() expects one numeric list.");
+            const std::string function_name = std::string("stats.") + name;
+            const double result = operation(read_numeric_list(args[0], function_name.c_str()));
+            if (!std::isfinite(result)) throw std::runtime_error(std::string("stats.") + name + "() result is not finite.");
+            return Value(result);
+        }));
+    };
+    (*m)["mean"] = reduce("mean", [](const std::vector<double>& values) {
+        return std::accumulate(values.begin(), values.end(), 0.0) / static_cast<double>(values.size());
+    });
+    (*m)["median"] = reduce("median", [](const std::vector<double>& values) {
+        auto sorted = values;
+        const size_t middle = sorted.size() / 2;
+        std::nth_element(sorted.begin(), sorted.begin() + static_cast<std::ptrdiff_t>(middle), sorted.end());
+        if (sorted.size() % 2 != 0) return sorted[middle];
+        const double upper = sorted[middle];
+        const double lower = *std::max_element(sorted.begin(), sorted.begin() + static_cast<std::ptrdiff_t>(middle));
+        return lower / 2.0 + upper / 2.0;
+    });
+    (*m)["variance"] = reduce("variance", [](const std::vector<double>& values) {
+        const double mean = std::accumulate(values.begin(), values.end(), 0.0) / static_cast<double>(values.size());
+        double sum = 0.0;
+        for (double value : values) { const double delta = value - mean; sum += delta * delta; }
+        return sum / static_cast<double>(values.size());
+    });
+    (*m)["stdev"] = reduce("stdev", [](const std::vector<double>& values) {
+        const double mean = std::accumulate(values.begin(), values.end(), 0.0) / static_cast<double>(values.size());
+        double sum = 0.0;
+        for (double value : values) { const double delta = value - mean; sum += delta * delta; }
+        return std::sqrt(sum / static_cast<double>(values.size()));
+    });
+    (*m)["min"] = reduce("min", [](const std::vector<double>& values) {
+        return *std::min_element(values.begin(), values.end());
+    });
+    (*m)["max"] = reduce("max", [](const std::vector<double>& values) {
+        return *std::max_element(values.begin(), values.end());
+    });
+    (*m)["normalize"] = Value(NativeFn([](const std::vector<Value>& args, const SourceLocation&) -> Value {
+        if (args.size() != 1) throw std::runtime_error("stats.normalize(values) expects one numeric list.");
+        auto values = read_numeric_list(args[0], "stats.normalize");
+        const auto bounds = std::minmax_element(values.begin(), values.end());
+        const double low = *bounds.first, span = *bounds.second - low;
+        auto result = std::make_shared<std::vector<Value>>();
+        result->reserve(values.size());
+        for (double value : values) result->emplace_back(span == 0.0 ? 0.0 : (value - low) / span);
+        return Value(std::move(result));
+    }));
+    return m;
+}
+
 MapPtr create_math_module() {
     auto m = std::make_shared<std::unordered_map<std::string, Value>>();
     (*m)["pi"] = Value(3.14159265358979323846);
@@ -624,18 +782,29 @@ MapPtr create_tensor_module() {
         const auto src = require_tensor(args, "transpose");
         auto out = std::make_shared<TensorVal>();
         out->rows = src->cols; out->cols = src->rows; out->data.resize(src->data.size());
-        for (int64_t r = 0; r < src->rows; ++r)
-            for (int64_t c = 0; c < src->cols; ++c)
-                out->data[static_cast<size_t>(c * out->cols + r)] =
-                    src->data[static_cast<size_t>(r * src->cols + c)];
+        // Tile the transpose so source and destination stay in cache together.
+        constexpr size_t tile = 32;
+        const size_t rows = static_cast<size_t>(src->rows);
+        const size_t cols = static_cast<size_t>(src->cols);
+        for (size_t r0 = 0; r0 < rows; r0 += tile) {
+            const size_t r_end = std::min(rows, r0 + tile);
+            for (size_t c0 = 0; c0 < cols; c0 += tile) {
+                const size_t c_end = std::min(cols, c0 + tile);
+                for (size_t c = c0; c < c_end; ++c)
+                    for (size_t r = r0; r < r_end; ++r)
+                        out->data[c * rows + r] = src->data[r * cols + c];
+            }
+        }
         return Value(std::move(out));
     }));
 
     (*m)["to_list"] = Value(NativeFn([require_tensor](const std::vector<Value>& args, const SourceLocation&) -> Value {
         const auto src = require_tensor(args, "to_list");
         auto rows = std::make_shared<std::vector<Value>>();
+        rows->reserve(static_cast<size_t>(src->rows));
         for (int64_t r = 0; r < src->rows; ++r) {
             auto row = std::make_shared<std::vector<Value>>();
+            row->reserve(static_cast<size_t>(src->cols));
             for (int64_t c = 0; c < src->cols; ++c)
                 row->emplace_back(src->data[static_cast<size_t>(r * src->cols + c)]);
             rows->emplace_back(std::move(row));
@@ -874,7 +1043,14 @@ double numeric_value(const Value& value, const char* name) {
 
 ImagePtr require_image(const Value& value) {
     if (!std::holds_alternative<ImagePtr>(value.data)) throw std::runtime_error("Expected an image created by image.create().");
-    return std::get<ImagePtr>(value.data);
+    auto image = std::get<ImagePtr>(value.data);
+    if (!image) throw std::runtime_error("Cannot use an empty image handle.");
+    constexpr uint64_t max_pixels = 16ULL * 1024ULL * 1024ULL;
+    if (image->width <= 0 || image->height <= 0 ||
+        static_cast<uint64_t>(image->width) > max_pixels / static_cast<uint64_t>(image->height) ||
+        static_cast<uint64_t>(image->width) * static_cast<uint64_t>(image->height) != image->pixels.size())
+        throw std::runtime_error("Image storage is inconsistent with its dimensions.");
+    return image;
 }
 
 size_t image_offset(const ImageVal& image, const Value& x_value, const Value& y_value) {
@@ -1036,7 +1212,9 @@ MapPtr create_image_module() {
             throw std::runtime_error("image.fill_polygon(image, points, color) expects a list of [x, y] integer points and an RGB color.");
         }
         auto image = require_image(args[0]);
-        const auto& input = *std::get<ListPtr>(args[1].data);
+        const auto input_list = std::get<ListPtr>(args[1].data);
+        if (!input_list) throw std::runtime_error("Polygon point list is empty or invalid.");
+        const auto& input = *input_list;
         if (input.size() < 3 || input.size() > 1024) {
             throw std::runtime_error("A polygon must have from 3 to 1024 points.");
         }
@@ -1309,6 +1487,7 @@ MapPtr create_web_module() {
         if (port_value < 1 || port_value > 65535) throw std::runtime_error("web.serve_once() port must be from 1 to 65535.");
         const int port = static_cast<int>(port_value);
         std::string body = args.size() == 2 ? std::get<std::string>(args[1].data) : "Hello from PNH Web Engine!";
+        if (body.size() > 1024U * 1024U) throw std::runtime_error("web.serve_once() response body is limited to 1 MiB.");
 #ifdef _WIN32
         ensure_wsa();
         SOCKET srv = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
@@ -1328,10 +1507,27 @@ MapPtr create_web_module() {
             throw std::runtime_error("Failed to bind/listen on port " + std::to_string(port));
         }
 
+        fd_set readable;
+        FD_ZERO(&readable);
+        FD_SET(srv, &readable);
+        timeval accept_timeout{30, 0};
+        const int ready = select(0, &readable, nullptr, nullptr, &accept_timeout);
+        if (ready <= 0) {
+            closesocket(srv);
+            throw std::runtime_error(ready == 0 ? "web.serve_once() timed out waiting for a client." : "Failed while waiting for an HTTP client.");
+        }
         SOCKET client = accept(srv, nullptr, nullptr);
         if (client != INVALID_SOCKET) {
+            const DWORD timeout_ms = 10000;
+            setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout_ms), sizeof(timeout_ms));
+            setsockopt(client, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&timeout_ms), sizeof(timeout_ms));
             char buf[1024]{};
-            recv(client, buf, sizeof(buf) - 1, 0);
+            const int received = recv(client, buf, sizeof(buf) - 1, 0);
+            if (received <= 0) {
+                closesocket(client);
+                closesocket(srv);
+                throw std::runtime_error("HTTP client did not send a request before the 10 second timeout.");
+            }
             std::string resp = "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\n"
                                "Content-Length: " + std::to_string(body.size()) +
                                "\r\nConnection: close\r\n\r\n" + body;
@@ -1372,15 +1568,39 @@ MapPtr create_web_module() {
             closesocket(sock);
             throw std::runtime_error("Invalid IPv4 host: " + host);
         }
-
-        if (connect(sock, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == SOCKET_ERROR) {
+        u_long nonblocking = 1;
+        if (ioctlsocket(sock, FIONBIO, &nonblocking) == SOCKET_ERROR) {
+            closesocket(sock);
+            throw std::runtime_error("Could not configure a bounded TCP connection attempt.");
+        }
+        const int connect_result = connect(sock, reinterpret_cast<sockaddr*>(&addr), sizeof(addr));
+        if (connect_result == SOCKET_ERROR && WSAGetLastError() != WSAEWOULDBLOCK && WSAGetLastError() != WSAEINPROGRESS) {
             closesocket(sock);
             throw std::runtime_error("Connection failed to " + host + ":" + std::to_string(port));
+        }
+        if (connect_result == SOCKET_ERROR) {
+            fd_set writable;
+            FD_ZERO(&writable);
+            FD_SET(sock, &writable);
+            timeval connect_timeout{10, 0};
+            const int ready = select(0, nullptr, &writable, nullptr, &connect_timeout);
+            int socket_error = 0;
+            int socket_error_size = sizeof(socket_error);
+            if (ready <= 0 || getsockopt(sock, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&socket_error), &socket_error_size) == SOCKET_ERROR || socket_error != 0) {
+                closesocket(sock);
+                throw std::runtime_error(ready == 0 ? "TCP connection timed out after 10 seconds." : "Connection failed to " + host + ":" + std::to_string(port));
+            }
+        }
+        nonblocking = 0;
+        if (ioctlsocket(sock, FIONBIO, &nonblocking) == SOCKET_ERROR) {
+            closesocket(sock);
+            throw std::runtime_error("Could not restore blocking socket mode after connecting.");
         }
 
         const DWORD timeout_ms = 15000;
         setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout_ms), sizeof(timeout_ms));
         setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&timeout_ms), sizeof(timeout_ms));
+        const auto response_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
 
         std::string req = "GET " + path + " HTTP/1.1\r\nHost: " + host + "\r\nConnection: close\r\n\r\n";
         if (!socket_send_all(sock, req.data(), req.size())) {
@@ -1392,7 +1612,13 @@ MapPtr create_web_module() {
         char buf[2048];
         int n = 0;
         constexpr size_t max_response_size = 16U * 1024U * 1024U;
-        while ((n = recv(sock, buf, sizeof(buf), 0)) > 0) {
+        while (true) {
+            if (std::chrono::steady_clock::now() >= response_deadline) {
+                closesocket(sock);
+                throw std::runtime_error("HTTP response exceeded the 60 second total time limit.");
+            }
+            n = recv(sock, buf, sizeof(buf), 0);
+            if (n <= 0) break;
             if (raw.size() + static_cast<size_t>(n) > max_response_size) {
                 closesocket(sock);
                 throw std::runtime_error("HTTP response exceeds the 16 MiB limit.");
@@ -1413,6 +1639,129 @@ MapPtr create_web_module() {
     return m;
 }
 
+MapPtr create_extra_module(const std::string& name) {
+    auto m = std::make_shared<std::unordered_map<std::string, Value>>();
+    auto add = [&](const std::string& fn, NativeFn impl) { (*m)[fn] = Value(std::move(impl)); };
+    auto arity = [](const std::vector<Value>& a, size_t n, const char* f) {
+        if (a.size() != n) throw std::runtime_error(std::string(f) + "() received the wrong number of arguments.");
+    };
+    auto str = [](const Value& v, const char* f) -> const std::string& {
+        if (!v.is_string()) throw std::runtime_error(std::string(f) + "() expects a string.");
+        return std::get<std::string>(v.data);
+    };
+    if (name == "text") {
+        add("word_count", [arity,str](const auto& a,const auto&) { arity(a,1,"text.word_count"); std::istringstream in(str(a[0],"text.word_count")); size_t n=0; std::string w; while(in>>w) ++n; return Value(static_cast<int64_t>(n)); });
+        add("split_lines", [arity,str](const auto& a,const auto&) { arity(a,1,"text.split_lines"); std::vector<Value> out; std::istringstream in(str(a[0],"text.split_lines")); std::string line; while(std::getline(in,line)) out.emplace_back(line); return Value(std::make_shared<std::vector<Value>>(std::move(out))); });
+    } else if (name == "path") {
+        add("join", [arity,str](const auto& a,const auto&) { if(a.empty()) throw std::runtime_error("path.join() expects one or more strings."); std::filesystem::path p; for(const auto& v:a) p/=str(v,"path.join"); return Value(p.lexically_normal().string()); });
+        add("name", [arity,str](const auto& a,const auto&) { arity(a,1,"path.name"); return Value(std::filesystem::path(str(a[0],"path.name")).filename().string()); });
+        add("extension", [arity,str](const auto& a,const auto&) { arity(a,1,"path.extension"); return Value(std::filesystem::path(str(a[0],"path.extension")).extension().string()); });
+    } else if (name == "time") {
+        add("now_ms", [arity](const auto& a,const auto&) { arity(a,0,"time.now_ms"); return Value(static_cast<int64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count())); });
+        add("sleep_ms", [arity](const auto& a,const auto&) { arity(a,1,"time.sleep_ms"); if(!a[0].is_int() || std::get<int64_t>(a[0].data)<0 || std::get<int64_t>(a[0].data)>60000) throw std::runtime_error("time.sleep_ms() expects integer 0..60000."); std::this_thread::sleep_for(std::chrono::milliseconds(std::get<int64_t>(a[0].data))); return Value(); });
+    } else if (name == "env") {
+        add("get", [arity,str](const auto& a,const auto&) { arity(a,1,"env.get"); const char* v=std::getenv(str(a[0],"env.get").c_str()); return v ? Value(std::string(v)) : Value(); });
+        add("has", [arity,str](const auto& a,const auto&) { arity(a,1,"env.has"); return Value(std::getenv(str(a[0],"env.has").c_str())!=nullptr); });
+    } else if (name == "validate") {
+        add("type_of", [arity](const auto& a,const auto&) { arity(a,1,"validate.type_of"); return Value(a[0].type_name()); });
+        add("is_number", [arity](const auto& a,const auto&) { arity(a,1,"validate.is_number"); return Value(a[0].is_int()||a[0].is_float()); });
+        add("is_list", [arity](const auto& a,const auto&) { arity(a,1,"validate.is_list"); return Value(std::holds_alternative<ListPtr>(a[0].data)); });
+    } else if (name == "set") {
+        add("unique", [arity](const auto& a,const auto&) { arity(a,1,"set.unique"); if(!std::holds_alternative<ListPtr>(a[0].data)) throw std::runtime_error("set.unique() expects a list."); std::vector<Value> o; std::unordered_map<std::string,bool> seen; for(const auto& x:*std::get<ListPtr>(a[0].data)) { const std::string key=x.type_name()+":"+x.to_string(); if(seen.emplace(key,true).second)o.push_back(x); } return Value(std::make_shared<std::vector<Value>>(std::move(o))); });
+    } else if (name == "queue" || name == "stack") {
+        add("create", [](const auto& a,const auto&) { if(!a.empty()) throw std::runtime_error("create() takes no arguments."); return Value(std::make_shared<std::vector<Value>>()); });
+        add(name=="queue"?"enqueue":"push", [arity](const auto& a,const auto&) { arity(a,2,"container.push"); if(!std::holds_alternative<ListPtr>(a[0].data)) throw std::runtime_error("container operation expects a list handle."); std::get<ListPtr>(a[0].data)->push_back(a[1]); return a[0]; });
+        add(name=="queue"?"dequeue":"pop", [arity,name](const auto& a,const auto&) { arity(a,1,"container.pop"); if(!std::holds_alternative<ListPtr>(a[0].data)) throw std::runtime_error("container operation expects a list handle."); auto& v=*std::get<ListPtr>(a[0].data); if(v.empty()) return Value(); Value r=name=="queue"?v.front():v.back(); if(name=="queue")v.erase(v.begin());else v.pop_back(); return r; });
+    } else if (name == "log") {
+        add("info", [](const auto& a,const auto&) { for(size_t i=0;i<a.size();++i){if(i)std::cout<<" ";std::cout<<a[i].to_string();} std::cout<<"\n"; return Value(); });
+        add("error", [](const auto& a,const auto&) { for(const auto& v:a)std::cerr<<v.to_string(); std::cerr<<"\n"; return Value(); });
+    } else if (name == "hash") {
+        add("fnv1a64", [arity,str](const auto& a,const auto&) { arity(a,1,"hash.fnv1a64"); uint64_t h=14695981039346656037ULL; for(unsigned char c:str(a[0],"hash.fnv1a64")){h^=c;h*=1099511628211ULL;} std::ostringstream o;o<<std::hex<<std::setw(16)<<std::setfill('0')<<h;return Value(o.str()); });
+    } else if (name == "url") {
+        add("encode", [arity,str](const auto& a,const auto&) { arity(a,1,"url.encode"); std::ostringstream o;o<<std::uppercase<<std::hex;for(unsigned char c:str(a[0],"url.encode")){if(std::isalnum(c)||c=='-'||c=='_'||c=='.'||c=='~')o<<c;else o<<'%'<<std::setw(2)<<std::setfill('0')<<int(c);}return Value(o.str()); });
+    } else if (name == "regex") {
+        add("is_match", [arity,str](const auto& a,const auto&) {
+            arity(a,2,"regex.is_match");
+            const auto& input = str(a[0], "regex.is_match");
+            const auto& pattern = str(a[1], "regex.is_match");
+            constexpr size_t max_input = 64U * 1024U;
+            constexpr size_t max_pattern = 256U;
+            if (input.size() > max_input || pattern.size() > max_pattern)
+                throw std::runtime_error("regex.is_match() input is limited to 64 KiB and patterns to 256 bytes.");
+
+            // std::regex uses a backtracking engine. Keep its accepted grammar
+            // bounded: alternation can multiply paths, and multiple quantifiers
+            // can cause combinatorial retries on a failing input.
+            size_t quantifiers = 0;
+            bool escaped = false, in_class = false;
+            for (size_t i = 0; i < pattern.size(); ++i) {
+                const char c = pattern[i];
+                if (escaped) {
+                    if (c >= '1' && c <= '9')
+                        throw std::runtime_error("regex.is_match() does not support numeric backreferences.");
+                    escaped = false;
+                    continue;
+                }
+                if (c == '\\') { escaped = true; continue; }
+                if (c == '[') { in_class = true; continue; }
+                if (c == ']' && in_class) { in_class = false; continue; }
+                if (in_class) continue;
+                if (c == '|')
+                    throw std::runtime_error("regex.is_match() does not support alternation, which can cause excessive backtracking.");
+                if (c == '*' || c == '+' || c == '?') {
+                    if (++quantifiers > 1)
+                        throw std::runtime_error("regex.is_match() supports at most one quantifier to bound backtracking.");
+                } else if (c == '{' && i + 1 < pattern.size() &&
+                           (std::isdigit(static_cast<unsigned char>(pattern[i + 1])) || pattern[i + 1] == ',')) {
+                    if (++quantifiers > 1)
+                        throw std::runtime_error("regex.is_match() supports at most one quantifier to bound backtracking.");
+                }
+            }
+            return Value(std::regex_search(input, std::regex(pattern)));
+        });
+    } else if (name == "csv") {
+        add("parse_row", [arity,str](const auto& a,const auto&) {
+            arity(a,1,"csv.parse_row");
+            std::vector<Value> out;
+            std::string cell;
+            bool quoted = false, closed_quote = false;
+            const auto& s = str(a[0],"csv.parse_row");
+            for (size_t i=0; i<s.size(); ++i) {
+                const char c=s[i];
+                if (quoted) {
+                    if (c=='"' && i+1<s.size() && s[i+1]=='"') { cell+='"'; ++i; }
+                    else if (c=='"') { quoted=false; closed_quote=true; }
+                    else cell+=c;
+                } else if (c==',') {
+                    out.emplace_back(cell); cell.clear(); closed_quote=false;
+                } else if (c=='"') {
+                    if (!cell.empty() || closed_quote) throw std::runtime_error("csv.parse_row() found a quote inside an unquoted field.");
+                    quoted=true;
+                } else {
+                    if (closed_quote) throw std::runtime_error("csv.parse_row() found text after a closing quote.");
+                    cell+=c;
+                }
+            }
+            if (quoted) throw std::runtime_error("csv.parse_row() has an unterminated quoted field.");
+            out.emplace_back(cell);
+            return Value(std::make_shared<std::vector<Value>>(std::move(out)));
+        });
+    } else if (name == "buffer") {
+        add("byte_length", [arity,str](const auto& a,const auto&) { arity(a,1,"buffer.byte_length"); return Value(static_cast<int64_t>(str(a[0],"buffer.byte_length").size())); });
+    } else if (name == "data") {
+        add("batches", [arity](const auto& a,const auto&) { arity(a,2,"data.batches"); if(!std::holds_alternative<ListPtr>(a[0].data)||!a[1].is_int()||std::get<int64_t>(a[1].data)<1)throw std::runtime_error("data.batches() expects (list, positive batch size)."); auto src=*std::get<ListPtr>(a[0].data);std::vector<Value> out;size_t n=static_cast<size_t>(std::get<int64_t>(a[1].data));for(size_t i=0;i<src.size();i+=n){auto end=std::min(src.size(),i+n);out.emplace_back(std::make_shared<std::vector<Value>>(src.begin()+i,src.begin()+end));}return Value(std::make_shared<std::vector<Value>>(std::move(out))); });
+    } else if (name == "json") {
+        add("stringify", [arity](const auto& a,const auto&) { arity(a,1,"json.stringify"); const Value& v=a[0]; if(v.is_none())return Value("null"); if(v.is_bool()||v.is_int())return Value(v.to_string()); if(v.is_float()){const double n=std::get<double>(v.data);if(!std::isfinite(n))throw std::runtime_error("json.stringify() cannot encode a non-finite number.");return Value(v.to_string());} if(!v.is_string())throw std::runtime_error("json.stringify() currently supports strings and primitive values only."); const auto& s=std::get<std::string>(v.data); std::string o="\"";for(unsigned char c:s){switch(c){case '"':o+="\\\"";break;case '\\':o+="\\\\";break;case '\n':o+="\\n";break;case '\r':o+="\\r";break;case '\t':o+="\\t";break;default:if(c<0x20){std::ostringstream esc;esc<<"\\u"<<std::hex<<std::setw(4)<<std::setfill('0')<<int(c);o+=esc.str();}else o+=static_cast<char>(c);}}o+='"';return Value(o); });
+    } else if (name == "base64") {
+        add("encode", [arity,str](const auto& a,const auto&) { arity(a,1,"base64.encode"); static const char*t="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";const auto&s=str(a[0],"base64.encode");std::string o;for(size_t i=0;i<s.size();i+=3){unsigned x=(unsigned char)s[i]<<16; if(i+1<s.size())x|=(unsigned char)s[i+1]<<8;if(i+2<s.size())x|=(unsigned char)s[i+2];o+=t[(x>>18)&63];o+=t[(x>>12)&63];o+=i+1<s.size()?t[(x>>6)&63]:'=';o+=i+2<s.size()?t[x&63]:'=';}return Value(o); });
+    } else if (name == "uuid") {
+        add("v4", [](const auto& a,const auto&) { if(!a.empty())throw std::runtime_error("uuid.v4() takes no arguments.");static thread_local std::mt19937 g(std::random_device{}());uint8_t b[16];for(auto&x:b)x=static_cast<uint8_t>(g());b[6]=(b[6]&15)|64;b[8]=(b[8]&63)|128;char out[37];std::snprintf(out,sizeof(out),"%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",b[0],b[1],b[2],b[3],b[4],b[5],b[6],b[7],b[8],b[9],b[10],b[11],b[12],b[13],b[14],b[15]);return Value(std::string(out)); });
+    } else if (name == "compress") {
+        add("rle_encode", [arity,str](const auto& a,const auto&) { arity(a,1,"compress.rle_encode");const auto&s=str(a[0],"compress.rle_encode");std::string o;for(size_t i=0;i<s.size();){size_t j=i+1;while(j<s.size()&&s[j]==s[i]&&j-i<255)++j;o+=std::to_string(j-i)+":"+s[i];i=j;}return Value(o); });
+    }
+    return m;
+}
+
 } // namespace
 
 bool register_builtin_module(const std::string& module_path,
@@ -1424,6 +1773,14 @@ bool register_builtin_module(const std::string& module_path,
     }
     if (module_path == "str") {
         env->define("str", Value(create_str_module()), false);
+        return true;
+    }
+    if (module_path == "random") {
+        env->define("random", Value(create_random_module()), false);
+        return true;
+    }
+    if (module_path == "stats") {
+        env->define("stats", Value(create_stats_module()), false);
         return true;
     }
     if (module_path == "math") {
@@ -1462,6 +1819,8 @@ bool register_builtin_module(const std::string& module_path,
         env->define("web", Value(create_web_module()), false);
         return true;
     }
+    static const char* extras[] = {"json","csv","time","uuid","base64","url","hash","regex","path","env","log","validate","text","data","set","queue","stack","buffer","compress"};
+    for (const char* name : extras) if (module_path == name) { env->define(name, Value(create_extra_module(name)), false); return true; }
     return false;
 }
 

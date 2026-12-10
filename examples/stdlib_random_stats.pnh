@@ -1,0 +1,18 @@
+# Reproducible random data and basic numeric summaries.
+use random
+use stats
+
+random.seed(1337)
+measurements = [0.42, 0.87, 0.63, 0.95, 0.58]
+shuffled = random.shuffle(measurements)
+batch = random.sample(measurements, 3)
+chosen = random.choice(measurements)
+
+print("Random value: {random.random()}")
+print("Random integer: {random.randint(1, 10)}")
+print("Chosen measurement: {chosen}")
+print("Sample: {batch}")
+print("Mean: {stats.mean(measurements)}")
+print("Median: {stats.median(measurements)}")
+print("Standard deviation: {stats.stdev(measurements)}")
+print("Normalized sample: {stats.normalize(batch)}")

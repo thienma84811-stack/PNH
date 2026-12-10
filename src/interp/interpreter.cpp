@@ -183,6 +183,16 @@ std::string stringify_value(const Value& value, std::unordered_set<const void*>&
 } // namespace
 
 std::string Value::to_string() const {
+    // Avoid allocating cycle-tracking state for the primitive values used most often.
+    if (is_none()) return "none";
+    if (is_bool()) return std::get<bool>(data) ? "true" : "false";
+    if (is_int()) return std::to_string(std::get<int64_t>(data));
+    if (is_float()) {
+        std::ostringstream oss;
+        oss << std::get<double>(data);
+        return oss.str();
+    }
+    if (is_string()) return std::get<std::string>(data);
     std::unordered_set<const void*> active;
     return stringify_value(*this, active, 0);
 }
@@ -192,17 +202,19 @@ void Environment::define(const std::string& name, Value val, bool is_mutable) {
 }
 
 Value Environment::get(const std::string& name, const SourceLocation& loc) const {
-    auto it = values_.find(name);
-    if (it != values_.end()) return it->second.value;
-    if (parent_) return parent_->get(name, loc);
+    for (const Environment* scope = this; scope; scope = scope->parent_.get()) {
+        auto it = scope->values_.find(name);
+        if (it != scope->values_.end()) return it->second.value;
+    }
     throw PnhRuntimeError("PNH-E302", loc,
                           "Undefined variable '" + name + "'.",
                           "Declare '" + name + "' with 'let' or 'var' before reading it.");
 }
 
 void Environment::assign(const std::string& name, Value val, const SourceLocation& loc) {
-    auto it = values_.find(name);
-    if (it != values_.end()) {
+    for (Environment* scope = this; scope; scope = scope->parent_.get()) {
+        auto it = scope->values_.find(name);
+        if (it == scope->values_.end()) continue;
         if (!it->second.is_mutable) {
             throw PnhRuntimeError("PNH-E303", loc,
                                   "Cannot reassign constant '" + name + "'.",
@@ -210,17 +222,6 @@ void Environment::assign(const std::string& name, Value val, const SourceLocatio
         }
         it->second.value = std::move(val);
         return;
-    }
-    if (parent_ && parent_->exists_in_current(name)) {
-        parent_->assign(name, std::move(val), loc);
-        return;
-    }
-    // Check deeper ancestors
-    for (auto p = parent_; p != nullptr; p = p->parent_) {
-        if (p->exists_in_current(name)) {
-            p->assign(name, std::move(val), loc);
-            return;
-        }
     }
     // Implicit variable declaration in current scope
     define(name, std::move(val), true);
@@ -275,7 +276,11 @@ void Interpreter::register_builtins() {
         if (v.is_bool()) return Value(static_cast<int64_t>(std::get<bool>(v.data) ? 1 : 0));
         if (v.is_string()) {
             try {
-                return Value(static_cast<int64_t>(std::stoll(std::get<std::string>(v.data))));
+                const auto& text = std::get<std::string>(v.data);
+                size_t parsed = 0;
+                const int64_t value = std::stoll(text, &parsed);
+                if (parsed != text.size()) throw std::invalid_argument("trailing characters");
+                return Value(value);
             } catch (...) {
                 throw PnhRuntimeError("PNH-E306", loc,
                                       "Cannot convert string '" + std::get<std::string>(v.data) + "' to int.");
@@ -291,7 +296,11 @@ void Interpreter::register_builtins() {
         if (v.is_int()) return Value(static_cast<double>(std::get<int64_t>(v.data)));
         if (v.is_string()) {
             try {
-                return Value(std::stod(std::get<std::string>(v.data)));
+                const auto& text = std::get<std::string>(v.data);
+                size_t parsed = 0;
+                const double value = std::stod(text, &parsed);
+                if (parsed != text.size()) throw std::invalid_argument("trailing characters");
+                return Value(value);
             } catch (...) {
                 throw PnhRuntimeError("PNH-E306", loc,
                                       "Cannot convert string '" + std::get<std::string>(v.data) + "' to float.");
@@ -326,15 +335,39 @@ void Interpreter::register_builtins() {
         return Value(std::abs(as_double(args[0], loc)));
     })), false);
 
+    const auto numeric_extreme = [](const std::vector<Value>& args, bool want_min) -> Value {
+        if (args.empty()) throw std::runtime_error("min()/max() expects at least one number.");
+        std::vector<Value> values;
+        if (args.size() == 1 && std::holds_alternative<ListPtr>(args[0].data)) {
+            const auto& list = std::get<ListPtr>(args[0].data);
+            if (!list || list->empty()) throw std::runtime_error("min()/max() does not accept an empty list.");
+            values = *list;
+        } else values = args;
+        const Value* best = nullptr;
+        double best_number = 0.0;
+        for (const auto& value : values) {
+            if (!value.is_int() && !value.is_float()) throw std::runtime_error("min()/max() expects only numbers.");
+            const double number = value.is_int() ? static_cast<double>(std::get<int64_t>(value.data)) : std::get<double>(value.data);
+            if (std::isnan(number)) throw std::runtime_error("min()/max() does not accept NaN.");
+            if (!best || (want_min ? number < best_number : number > best_number)) { best = &value; best_number = number; }
+        }
+        return *best;
+    };
+    globals_->define("min", Value(NativeFn([numeric_extreme](const std::vector<Value>& args, const SourceLocation&) { return numeric_extreme(args, true); })), false);
+    globals_->define("max", Value(NativeFn([numeric_extreme](const std::vector<Value>& args, const SourceLocation&) { return numeric_extreme(args, false); })), false);
+
     globals_->define("push", Value(NativeFn([](const std::vector<Value>& args, const SourceLocation& loc) -> Value {
         if (args.size() != 2 || !std::holds_alternative<ListPtr>(args[0].data)) {
             throw PnhRuntimeError("PNH-E304", loc, "push(list, value) expects a list and a value.");
         }
-        std::get<ListPtr>(args[0].data)->push_back(args[1]);
+        auto list = std::get<ListPtr>(args[0].data);
+        if (!list) throw PnhRuntimeError("PNH-E305", loc, "push() received an invalid list.");
+        list->push_back(args[1]);
         return Value();
     })), false);
 
-    globals_->define("input", Value(NativeFn([](const std::vector<Value>& args, const SourceLocation&) -> Value {
+    globals_->define("input", Value(NativeFn([](const std::vector<Value>& args, const SourceLocation& loc) -> Value {
+        if (args.size() > 1) throw PnhRuntimeError("PNH-E304", loc, "input() accepts at most one prompt.");
         if (!args.empty()) std::cout << args[0].to_string();
         std::string line;
         std::getline(std::cin, line);
@@ -349,6 +382,7 @@ void Interpreter::register_builtins() {
 }
 
 bool Interpreter::execute(const Program& program) {
+    executed_steps_ = 0;
     try {
         for (const auto& stmt : program.statements) {
             exec_stmt(stmt);
@@ -360,7 +394,16 @@ bool Interpreter::execute(const Program& program) {
     }
 }
 
+void Interpreter::consume_step(const SourceLocation& loc) {
+    if (++executed_steps_ > kStepLimit) {
+        throw PnhRuntimeError("PNH-E322", loc,
+            "Interpreter instruction limit exceeded (10,000,000 steps).",
+            "Reduce the work or split it across separate runs.");
+    }
+}
+
 Value Interpreter::eval_repl_stmt(const StmtPtr& stmt) {
+    executed_steps_ = 0;
     try {
         if (auto es = std::dynamic_pointer_cast<ExprStmt>(stmt)) {
             return eval_expr(es->expr);
@@ -390,6 +433,7 @@ void Interpreter::exec_block(const std::shared_ptr<BlockStmt>& block, std::share
 
 void Interpreter::exec_stmt(const StmtPtr& stmt) {
     if (!stmt) return;
+    consume_step(stmt->loc);
 
     if (auto ls = std::dynamic_pointer_cast<LetStmt>(stmt)) {
         Value val = eval_expr(ls->initializer);
@@ -449,6 +493,7 @@ void Interpreter::exec_stmt(const StmtPtr& stmt) {
         if (std::holds_alternative<RangeVal>(iterable.data)) {
             auto r = std::get<RangeVal>(iterable.data);
             for (int64_t i = r.start; i < r.end; ++i) {
+                consume_step(fs->loc);
                 auto loop_env = std::make_shared<Environment>(env_);
                 loop_env->define(fs->var_name, Value(i), false);
                 try {
@@ -526,6 +571,7 @@ void Interpreter::exec_stmt(const StmtPtr& stmt) {
 
 Value Interpreter::eval_expr(const ExprPtr& expr) {
     if (!expr) return Value();
+    consume_step(expr->loc);
 
     if (auto e = std::dynamic_pointer_cast<IntLitExpr>(expr)) return Value(e->value);
     if (auto e = std::dynamic_pointer_cast<FloatLitExpr>(expr)) return Value(e->value);
@@ -552,6 +598,7 @@ Value Interpreter::eval_expr(const ExprPtr& expr) {
 
     if (auto e = std::dynamic_pointer_cast<MapExpr>(expr)) {
         auto mp = std::make_shared<std::unordered_map<std::string, Value>>();
+        mp->reserve(e->entries.size());
         for (const auto& [k, v] : e->entries) {
             (*mp)[eval_expr(k).to_string()] = eval_expr(v);
         }

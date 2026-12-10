@@ -17,7 +17,9 @@
 - **File System (`use fs`):** `fs.read`, `fs.write`, `fs.exists`.
 - **Standard math (`use math`):** Scalar constants and common functions are implemented for the interpreter with domain and finite-value checks; VM native-module parity remains pending.
 - **Standard strings (`use str`):** Trim, ASCII case conversion, search/prefix/suffix checks, replacement, splitting, and joining run through the interpreter; Unicode-aware case conversion and VM parity are pending.
-- **CPU numeric helpers (`use machine`):** AVX2-dispatched `vector_add`/`vector_mul`/`dot`, scalar fallback, SIMD backend query, and thresholded `parallel_sum` (sequential for up to 1024 values, threaded above).
+- **Random and statistics modules:** `use random` supports seeded random values, ranges, selection, shuffle, and sampling; `use stats` provides numeric-list summaries and min-max normalization. Both currently run through the interpreter only.
+- **Additional standard modules:** Added `json`, `csv`, `time`, `uuid`, `base64`, `url`, `hash`, `regex`, `path`, `env`, `log`, `validate`, `text`, `data`, `set`, `queue`, `stack`, `buffer`, and `compress`. APIs are deliberately scoped and interpreter-only; see README for supported operations and missing counterparts.
+- **CPU numeric helpers (`use machine`):** AVX2-dispatched `vector_add`/`vector_mul`/`dot`, scalar fallback, SIMD backend query, and thresholded `parallel_sum` (sequential up to 16,384 values; larger inputs use bounded worker chunks).
 - **VM collections:** map literal/lookup/indexed assignment, list indexed assignment, and checked list/string indexing; `.pnhc` v2 writer with v1/v2 reader.
 
 ## Added since the historical baseline; verification varies by feature
@@ -30,7 +32,8 @@
 - **VM maps and CPU kernels:** the existing suite passes 24/24 after the latest VM preflight and runtime-limit changes. The bytecode reader caps file, string, code, constant, and function nesting sizes. Configurable runtime limits cap instructions, stack values, and call frames; aggregate heap use is not capped. The format is host-endian.
 - **Build:** current CLI and tests compile from source with g++ 16.2.0, C++20, and -O2; the latest regression suite passes 24/24. See TEST_REPORT.md for scope and limitations.
 - **Integer semantics:** signed int64 operations and float-to-int conversion reject overflow with runtime diagnostics in interpreter and VM.
-- **Type checking:** direct calls to known functions and struct/class constructors check argument counts and declared parameter types. Member calls and builtin/module function signatures remain partial.
+- **Type checking:** direct calls to known functions and struct/class constructors check argument counts and declared parameter types; known non-numeric operands in arithmetic and unary negation now receive static diagnostics. Member calls and builtin/module function signatures remain partial; dynamic `any` values are not rejected by these checks.
+- **Typed collections:** `list<T>` and `map<K, V>` annotations infer element types from literals, check compatible assignments and index types, and propagate element types from indexing. These are compile-time checks; dynamic `any` remains allowed and runtime generic enforcement is not implemented.
 - **Networking:** the prototype validates port ranges, arguments, paths, request transmission, receive timeouts, and response size; it remains a limited HTTP/1.1 IPv4 client and single-request loopback server without TLS or DNS.
 - **Self-hosting prototypes:** The experimental PNH scanner and expression parser still run on the C++ interpreter. The parser builds ASTs for a limited expression subset, including arithmetic, comparisons, boolean operators, calls, indexing, and member access, and now accepts repeated input until blank input or `exit`. Neither replaces or integrates with the production frontend; see `docs/BOOTSTRAP_EXPRESSION_PARSER.md`.
 

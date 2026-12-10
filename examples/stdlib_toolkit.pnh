@@ -1,0 +1,22 @@
+use text
+use time
+use uuid
+use hash
+use json
+use data
+use queue
+
+let sentence = "PNH adds practical tools for data and AI"
+print(text.word_count(sentence))
+print(time.now_ms())
+print(uuid.v4())
+print(hash.fnv1a64(sentence))
+print(json.stringify(sentence))
+
+let rows = [1, 2, 3, 4, 5]
+print(data.batches(rows, 2))
+
+let jobs = queue.create()
+queue.enqueue(jobs, "load data")
+queue.enqueue(jobs, "train model")
+print(queue.dequeue(jobs))

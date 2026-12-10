@@ -1,7 +1,9 @@
 #pragma once
 
 #include <cstdint>
+#include <limits>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <variant>
 #include <vector>
@@ -89,6 +91,8 @@ struct Chunk {
     }
 
     uint16_t add_constant(ConstantVal val) {
+        if (constants.size() > std::numeric_limits<uint16_t>::max())
+            throw std::length_error("Bytecode function contains too many constants.");
         constants.push_back(std::move(val));
         return static_cast<uint16_t>(constants.size() - 1);
     }

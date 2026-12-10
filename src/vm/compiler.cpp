@@ -1,4 +1,5 @@
 #include "compiler.hpp"
+#include <limits>
 
 namespace pnh {
 
@@ -14,8 +15,15 @@ bool BytecodeCompiler::compile(const Program& program, FunctionProto& out_main) 
     main_state.locals.push_back({"", 0}); // slot 0 reserved for <main> frame base
     states_.push_back(std::move(main_state));
 
-    for (const auto& stmt : program.statements) {
-        compile_stmt(stmt);
+    try {
+        for (const auto& stmt : program.statements) {
+            compile_stmt(stmt);
+        }
+    } catch (const std::length_error& err) {
+        diag_.report("PNH-E405", {"<compiler>", 0, 1}, err.what(),
+                     "Split the source into smaller functions or modules.");
+        states_.clear();
+        return false;
     }
 
     chunk().write_op(OpCode::None, 0);
@@ -47,6 +55,9 @@ int BytecodeCompiler::resolve_local(const std::string& name) const {
 
 void BytecodeCompiler::declare_variable(const std::string& name) {
     if (cur().scope_depth == 0) return;
+    if (cur().locals.size() > std::numeric_limits<uint16_t>::max()) {
+        diag_.report("PNH-E405", {"<compiler>", 0, 1}, "Function has more local slots than the bytecode format supports.");
+    }
     cur().locals.push_back({name, cur().scope_depth});
 }
 
@@ -64,6 +75,10 @@ size_t BytecodeCompiler::emit_jump(OpCode op, int line) {
 
 void BytecodeCompiler::patch_jump(size_t jump_idx) {
     size_t offset = chunk().code.size() - (jump_idx + 2);
+    if (offset > std::numeric_limits<uint16_t>::max()) {
+        diag_.report("PNH-E405", {"<compiler>", 0, 1}, "Jump target exceeds the bytecode offset limit.");
+        offset = 0;
+    }
     chunk().code[jump_idx] = static_cast<uint8_t>(offset & 0xFF);
     chunk().code[jump_idx + 1] = static_cast<uint8_t>((offset >> 8) & 0xFF);
 }
@@ -71,6 +86,10 @@ void BytecodeCompiler::patch_jump(size_t jump_idx) {
 void BytecodeCompiler::emit_loop(size_t loop_start, int line) {
     chunk().write_op(OpCode::Loop, line);
     size_t offset = chunk().code.size() + 2 - loop_start;
+    if (offset > std::numeric_limits<uint16_t>::max()) {
+        diag_.report("PNH-E405", {"<compiler>", line, 1}, "Loop body exceeds the bytecode offset limit.");
+        offset = 0;
+    }
     chunk().write_u16(static_cast<uint16_t>(offset), line);
 }
 
@@ -107,6 +126,16 @@ void BytecodeCompiler::compile_stmt(const StmtPtr& stmt) {
     }
 
     if (auto fn = std::dynamic_pointer_cast<FuncDeclStmt>(stmt)) {
+        if (cur().scope_depth > 0) {
+            diag_.report("PNH-E402", fn->loc,
+                         "Nested function closures are not yet supported by the bytecode VM.",
+                         "Run with '--interp' for nested functions.");
+            return;
+        }
+        if (fn->params.size() > std::numeric_limits<uint8_t>::max()) {
+            diag_.report("PNH-E405", fn->loc, "Function has more parameters than the bytecode format supports.");
+            return;
+        }
         CompilerState fn_state;
         fn_state.proto.name = fn->name;
         fn_state.proto.arity = static_cast<int>(fn->params.size());
@@ -186,7 +215,9 @@ void BytecodeCompiler::compile_stmt(const StmtPtr& stmt) {
             int var_slot = resolve_local(fs->var_name);
 
             compile_expr(rng->end);
-            std::string end_hidden = "__end_" + fs->var_name;
+            // A NUL byte cannot occur in a source identifier, so user locals cannot
+            // collide with this compiler-generated slot.
+            std::string end_hidden(1, '\0');
             declare_variable(end_hidden);
             int end_slot = resolve_local(end_hidden);
 
@@ -413,10 +444,18 @@ void BytecodeCompiler::compile_expr(const ExprPtr& expr) {
                 chunk().write_op(OpCode::SetGlobal, line);
                 chunk().write_u16(idx, line);
             }
+        } else {
+            diag_.report("PNH-E402", e->loc,
+                         "Compound assignment to fields is not yet supported by the bytecode VM.",
+                         "Run with '--interp' for this assignment form.");
         }
         return;
     }
     if (auto e = std::dynamic_pointer_cast<CallExpr>(expr)) {
+        if (e->args.size() > std::numeric_limits<uint8_t>::max()) {
+            diag_.report("PNH-E405", e->loc, "Call has more arguments than the bytecode format supports.");
+            return;
+        }
         compile_expr(e->callee);
         for (const auto& a : e->args) {
             compile_expr(a);
@@ -426,12 +465,20 @@ void BytecodeCompiler::compile_expr(const ExprPtr& expr) {
         return;
     }
     if (auto e = std::dynamic_pointer_cast<ListExpr>(expr)) {
+        if (e->elements.size() > std::numeric_limits<uint16_t>::max()) {
+            diag_.report("PNH-E405", e->loc, "List literal exceeds the bytecode element limit.");
+            return;
+        }
         for (const auto& el : e->elements) compile_expr(el);
         chunk().write_op(OpCode::BuildList, line);
         chunk().write_u16(static_cast<uint16_t>(e->elements.size()), line);
         return;
     }
     if (auto e = std::dynamic_pointer_cast<MapExpr>(expr)) {
+        if (e->entries.size() > std::numeric_limits<uint16_t>::max()) {
+            diag_.report("PNH-E405", e->loc, "Map literal exceeds the bytecode entry limit.");
+            return;
+        }
         for (const auto& entry : e->entries) {
             compile_expr(entry.first);
             compile_expr(entry.second);
@@ -446,6 +493,9 @@ void BytecodeCompiler::compile_expr(const ExprPtr& expr) {
         chunk().write_op(OpCode::IndexGet, line);
         return;
     }
+    diag_.report("PNH-E402", expr->loc,
+                 "This expression is not yet supported by the bytecode VM.",
+                 "Run with '--interp' or use an expression supported by the VM.");
 }
 
 } // namespace pnh

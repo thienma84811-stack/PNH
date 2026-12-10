@@ -14,7 +14,7 @@
 - [x] Bytecode Instruction Set Architecture (ISA)
 - [x] Bytecode Compiler (AST -> Bytecode)
 - [x] Virtual Machine (Stack/Register execution)
-- [ ] Core Standard Library (`fs`, `machine`, `tensor`, `web`, `memory` exist; `math` and `str` have interpreter modules; `io`, `sys`, `json` remain incomplete)
+- [ ] Core Standard Library (`fs`, `machine`, `tensor`, `web`, `memory`, `color`, `image`, `math`, `str`, `random`, and `stats` exist with varying interpreter/VM support; `io`, `sys`, and `json` remain planned)
 
 ## Phase 3 – Core Engine
 - [ ] Hybrid Memory Management (ARC + Ownership/Lifetime checks + Arena)

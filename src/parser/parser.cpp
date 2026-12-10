@@ -1,5 +1,8 @@
 #include "parser.hpp"
+#include <cmath>
 #include <cstdlib>
+#include <limits>
+#include <stdexcept>
 
 namespace pnh {
 
@@ -466,10 +469,32 @@ StmtPtr Parser::parse_try_catch_stmt() {
 }
 
 ExprPtr Parser::parse_expression() {
+    if (++expression_depth_ > 512) {
+        --expression_depth_;
+        diag_.report("PNH-E050", peek().loc,
+                     "Expression nesting exceeds the supported limit of 256.",
+                     "Reduce the nesting depth.");
+        return nullptr;
+    }
+    struct DepthGuard {
+        size_t& depth;
+        ~DepthGuard() { --depth; }
+    } guard{expression_depth_};
     return parse_assignment();
 }
 
 ExprPtr Parser::parse_assignment() {
+    if (++expression_depth_ > 512) {
+        --expression_depth_;
+        diag_.report("PNH-E050", peek().loc,
+                     "Expression nesting exceeds the supported limit of 256.",
+                     "Reduce the nesting depth.");
+        return nullptr;
+    }
+    struct AssignmentDepthGuard {
+        size_t& depth;
+        ~AssignmentDepthGuard() { --depth; }
+    } guard{expression_depth_};
     ExprPtr expr = parse_or();
     if (!expr) return nullptr;
 
@@ -563,6 +588,14 @@ ExprPtr Parser::parse_factor() {
 ExprPtr Parser::parse_unary() {
     if (match(TokenType::Minus)) {
         Token op = previous();
+        if (check(TokenType::IntLit)) {
+            std::string digits;
+            for (char c : peek().lexeme) if (c != '_') digits.push_back(c);
+            if (digits == "9223372036854775808") {
+                advance();
+                return std::make_shared<IntLitExpr>(op.loc, std::numeric_limits<int64_t>::min());
+            }
+        }
         return std::make_shared<UnaryExpr>(op.loc, "-", parse_unary());
     }
     return parse_postfix();
@@ -607,10 +640,28 @@ ExprPtr Parser::parse_postfix() {
 ExprPtr Parser::parse_primary() {
     const Token& tok = peek();
     if (match(TokenType::IntLit)) {
-        return std::make_shared<IntLitExpr>(tok.loc, std::stoll(tok.lexeme));
+        try {
+            size_t parsed = 0;
+            const int64_t value = std::stoll(tok.lexeme, &parsed);
+            if (parsed != tok.lexeme.size()) throw std::out_of_range("integer literal");
+            return std::make_shared<IntLitExpr>(tok.loc, value);
+        } catch (const std::exception&) {
+            diag_.report("PNH-E048", tok.loc, "Integer literal is outside the supported int64 range.",
+                         "Use a value between -9223372036854775808 and 9223372036854775807.");
+            return std::make_shared<IntLitExpr>(tok.loc, int64_t{0});
+        }
     }
     if (match(TokenType::FloatLit)) {
-        return std::make_shared<FloatLitExpr>(tok.loc, std::stod(tok.lexeme));
+        try {
+            size_t parsed = 0;
+            const double value = std::stod(tok.lexeme, &parsed);
+            if (parsed != tok.lexeme.size() || !std::isfinite(value)) throw std::out_of_range("float literal");
+            return std::make_shared<FloatLitExpr>(tok.loc, value);
+        } catch (const std::exception&) {
+            diag_.report("PNH-E049", tok.loc, "Floating-point literal is outside the supported finite range.",
+                         "Use a finite decimal number within the supported range.");
+            return std::make_shared<FloatLitExpr>(tok.loc, 0.0);
+        }
     }
     if (match(TokenType::StringLit)) {
         return std::make_shared<StringLitExpr>(tok.loc, tok.lexeme);

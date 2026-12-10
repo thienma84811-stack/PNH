@@ -93,9 +93,12 @@ Mục tiêu thiết kế là ngôn ngữ đa mục đích, với ưu tiên cho h
 | Garbage collection | Không có tracing GC | Proposed | Runtime memory manager | Chưa xác định | Không thấy triển khai |
 | Memory management | C++ `shared_ptr` backing runtime; `memory` cung cấp handle heap có quản lý; chưa có ownership/borrow/ARC contract của ngôn ngữ | In Progress | Interpreter/runtime | Chưa xác định | `PointerVal`, module `memory`; roadmap ARC/ownership/arena chưa làm |
 | Managed pointer API | `memory.alloc(value)`, `memory.read(handle)`, `memory.write(handle, value)`; handle tới value được runtime quản lý, không phải raw address | In Progress | Interpreter/runtime | Chưa xác định | Có mã/ví dụ; `PROJECT_STATUS.md` nói bổ sung chưa được test trong report lịch sử |
-| Diagnostics | Mã lỗi, vị trí nguồn, nội dung lỗi và suggested fix ở một số lỗi | Implemented (phạm vi cơ bản) | Frontend/runtime | Alpha | Tests xác nhận PNH-E203, PNH-E202; `src/common/diagnostic.*` |
+| Diagnostics | Mã lỗi, vị trí nguồn, nội dung lỗi và suggested fix; kiểm tra toán hạng số đã biết khi dùng phép toán số học và dấu âm | Implemented (phạm vi cơ bản) | Frontend/runtime | Alpha | `src/sema/type_checker.cpp` (PNH-E212, PNH-E213); chưa có coverage test riêng |
+| Typed collections | `list<T>` và `map<K, V>` suy luận kiểu từ literal, kiểm tra tương thích khai báo, chỉ số và cập nhật phần tử; `any` vẫn dynamic | In Progress | Parser type syntax, type checker | Alpha | `src/sema/type_checker.cpp`; chưa có coverage test riêng |
 | Standard math module | `use math`: pi/e, sqrt, trigonometry, exp/log, rounding, abs, pow, min/max/clamp; finite-input and domain checks | Implemented (interpreter) | Runtime native module | Alpha | `tests/test_main.cpp`; math module example; VM module path not yet supported |
 | Standard string module | `use str`: trim, ASCII case conversion, contains/prefix/suffix checks, replace, split, join | Implemented (interpreter) | Runtime native module | Alpha | `tests/test_main.cpp`; `examples/string_core.pnh`; Unicode-aware case conversion not implemented |
+| Random module | `use random`: seed, random, uniform, randint, choice, shuffle, sample | Implemented (interpreter) | C++ standard random | Alpha | `src/runtime/modules.cpp`; `examples/stdlib_random_stats.pnh`; no dedicated suite coverage yet |
+| Statistics module | `use stats`: mean, median, population variance, standard deviation, min/max, min-max normalization | Implemented (interpreter) | Numeric list utilities | Alpha | `src/runtime/modules.cpp`; `examples/stdlib_random_stats.pnh`; no dedicated suite coverage yet |
 | Self-host bootstrap | Lexer và expression parser viết bằng PNH là prototype tách rời, vẫn chạy trên C++ interpreter | In Progress | `fs`, list/string/runtime | Chưa xác định | `bootstrap/`, `docs/SELF_HOSTING.md`; chưa thay production frontend |
 
 ## 4. Networking (Main Features)
@@ -155,9 +158,9 @@ Mục tiêu thiết kế là ngôn ngữ đa mục đích, với ưu tiên cho h
 | ROCm | Planned | Roadmap Phase 5; không có integration code |
 | Portable GPU backend (Vulkan/khác) | Planned | Vulkan được nêu ở roadmap; chưa triển khai |
 | CPU numeric kernels | In Progress | machine.vector_add, vector_mul, and dot use AVX2 kernels when available, with scalar fallback; tests cover correctness but there is no benchmark |
-| CPU optimization | In Progress | `machine.parallel_sum` chạy tuần tự với tối đa 1024 phần tử, dùng worker threads với danh sách lớn hơn; benchmark vi mô ngắn được ghi trong TEST_REPORT.md; `fast def` chưa có optimizer |
+| CPU optimization | In Progress | `machine.parallel_sum` chạy tuần tự đến 16.384 phần tử, giới hạn số worker theo kích thước chunk và chỉ kiểm tra/chuyển kiểu một lần; benchmark vi mô ngắn không đảm bảo tốc độ chung; `fast def` chưa có optimizer |
 | SIMD | In Progress | AVX2 intrinsics với runtime feature detection cho x86 GCC/Clang; nền tảng/compiler khác dùng scalar fallback; có test backend và vector tail trên host hiện tại |
-| Parallel computing / parallel algorithms | In Progress | `machine.parallel_sum(values, workers=0)` dùng tuần tự cho danh sách nhỏ và `std::jthread` cho danh sách lớn; có benchmark vi mô, chưa có scheduler tổng quát |
+| Parallel computing / parallel algorithms | In Progress | `machine.parallel_sum(values, workers=0)` dùng tuần tự đến 16.384 phần tử và `std::jthread` với số worker có giới hạn theo lượng dữ liệu; có benchmark vi mô, chưa có scheduler tổng quát |
 | Memory optimization | Planned | Hybrid memory manager/arena ở roadmap; `region` hiện chỉ là scope |
 | Performance superiority | Proposed goal, unverified | Không có benchmark tương đương C++/Python/Rust; README phủ nhận tuyên bố tốc độ hơn các ngôn ngữ đó |
 
@@ -203,8 +206,8 @@ Mục tiêu thiết kế là ngôn ngữ đa mục đích, với ưu tiên cho h
 
 | Thành phần | Trạng thái | Bằng chứng / ghi chú |
 |---|---|---|
-| Built-in/host modules | In Progress | Registry hiện có `fs`, `machine` (CPU numeric kernels mới), `tensor`, `web`/`net.http`, `memory`, `color`, `image`; API nhỏ, mức test khác nhau |
-| Remaining standard library (`io`, `sys`, `json`) | Planned | `math` module added for interpreter; listed modules remain incomplete |
+| Built-in/host modules | In Progress | Registry có 30 module phân biệt (kèm alias `net.http` cho `web`); 19 module tiện ích mới có API nhỏ, hiện chỉ chạy qua interpreter và chưa có VM parity |
+| Remaining standard library (`io`, `sys`, `json`) | Planned | Các module này chưa được đăng ký trong runtime |
 | Community libraries | Proposed | Không có package registry/library ecosystem xác nhận |
 | Package manager / dependency management | Planned | `pnh pkg` trong roadmap Phase 6; CLI hiện không có command này |
 | CLI `run`, `build`, `check`, `repl`, `--help`, `--version` | Implemented (phạm vi cơ bản) | `src/cli/main.cpp`; test report/build docs |
