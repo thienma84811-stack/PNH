@@ -330,6 +330,18 @@ void VirtualMachine::register_builtins() {
         return VMValue();
     }));
 
+    globals_["assert"] = VMValue(VMNativeFn([](const std::vector<VMValue>& args) -> VMValue {
+        if (args.empty() || args.size() > 2)
+            throw std::runtime_error("assert() expects a condition and an optional string message.");
+        if (args.size() == 2 && !args[1].is_string())
+            throw std::runtime_error("assert() message must be a string.");
+        if (!args[0].is_truthy()) {
+            const std::string message = args.size() == 2 ? std::get<std::string>(args[1].data) : "condition was false";
+            throw std::runtime_error("Assertion failed: " + message);
+        }
+        return VMValue();
+    }));
+
     globals_["len"] = VMValue(VMNativeFn([](const std::vector<VMValue>& args) -> VMValue {
         if (args.size() != 1) throw std::runtime_error("len() expects exactly 1 argument.");
         if (args[0].is_string()) return VMValue(static_cast<int64_t>(std::get<std::string>(args[0].data).size()));

@@ -141,6 +141,8 @@
     .btn:hover::after { transform: rotate(22deg) translateX(560%); }
     .btn.primary { border-color: transparent; background: linear-gradient(115deg, #9af4cd, #74dfb3); color: #092018; box-shadow: 0 7px 24px #83f0c220; }
     .btn.primary:hover { box-shadow: 0 12px 30px #83f0c238; }
+    .btn[hidden] { display: none; }
+    .copy-status { min-height: 1.4em; margin: 8px 0 0; color: var(--mint); font-size: 13px; }
     .notice { margin-top: 30px; padding: 13px 16px; border-left: 3px solid var(--yellow); border-radius: 0 10px 10px 0; background: #211d13d9; color: #ded4b9; font-size: 14px; animation: notice-glow 5s ease-in-out infinite; }
     .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 15px; }
     .card { position: relative; overflow: hidden; border: 1px solid var(--line); border-radius: 16px; background: linear-gradient(145deg, #172334, #111925); padding: 23px; transition: transform .28s ease, border-color .28s ease, box-shadow .28s ease; }
@@ -280,10 +282,14 @@
       <div class="split">
         <div><h2><span class="en">Try your first program</span><span class="vi">Chạy chương trình đầu tiên</span></h2><p class="sub"><span class="en">The current build instructions target Windows and require PowerShell and g++ with C++20 support.</span><span class="vi">Hướng dẫn build hiện tại dành cho Windows, cần PowerShell và g++ hỗ trợ C++20.</span></p>
           <div class="codebox"> <span class="comment"># Build PNH from the project folder</span><br>powershell -ExecutionPolicy Bypass -File .\build.ps1<br><br><span class="comment"># Run and check a sample</span><br>.\build\pnh.exe run examples\hello.pnh<br>.\build\pnh.exe check examples\hello.pnh</div>
+          <button class="btn copy-button" type="button" data-status-target="copy-commands-status" data-copy-value="powershell -ExecutionPolicy Bypass -File .\build.ps1&#10;.\build\pnh.exe run examples\hello.pnh&#10;.\build\pnh.exe check examples\hello.pnh" data-copy-success-en="Commands copied. Paste them into PowerShell from the PNH folder." data-copy-success-vi="Đã sao chép lệnh. Hãy dán vào PowerShell tại thư mục PNH." hidden><span class="en">Copy commands</span><span class="vi">Sao chép lệnh</span></button>
+          <p class="copy-status" id="copy-commands-status" aria-live="polite"></p>
           <p><a href="GETTING_STARTED.md"><span class="en">Read the Vietnamese guide →</span><span class="vi">Đọc hướng dẫn tiếng Việt →</span></a> · <a href="GETTING_STARTED.en.md"><span class="en">English guide →</span><span class="vi">Hướng dẫn tiếng Anh →</span></a></p>
         </div>
         <div><h2><span class="en">AI math in a few lines</span><span class="vi">Thử toán AI với vài dòng</span></h2>
           <div class="codebox"><span class="comment"># A tiny CPU tensor example</span><br>use tensor<br>scores = tensor.from([[1.0, 2.0, 0.5]])<br>probabilities = tensor.softmax(scores)<br>print("Probabilities: {tensor.to_list(probabilities)}")<br>print("Selected index: {tensor.argmax(scores)}")<br><br>expected = tensor.from([[0.0, 1.0, 0.0]])<br>print("Cross-entropy: {tensor.cross_entropy(scores, expected)}")</div>
+          <button class="btn copy-button" type="button" data-status-target="copy-tensor-status" data-copy-value="use tensor&#10;scores = tensor.from([[1.0, 2.0, 0.5]])&#10;probabilities = tensor.softmax(scores)&#10;print(&quot;Probabilities: {tensor.to_list(probabilities)}&quot;)&#10;print(&quot;Selected index: {tensor.argmax(scores)}&quot;)&#10;&#10;expected = tensor.from([[0.0, 1.0, 0.0]])&#10;print(&quot;Cross-entropy: {tensor.cross_entropy(scores, expected)}&quot;)" data-copy-success-en="Tensor example copied. Save it as a .pnh file in the repository." data-copy-success-vi="Đã sao chép ví dụ tensor. Hãy lưu thành tệp .pnh trong repo." hidden><span class="en">Copy tensor example</span><span class="vi">Sao chép ví dụ tensor</span></button>
+          <p class="copy-status" id="copy-tensor-status" aria-live="polite"></p>
           <p class="sub"><span class="en">This uses implemented tensor APIs to transform scores, select the highest score, and calculate a loss value. It demonstrates AI-related math; it is not a trained model or a complete prediction system.</span><span class="vi">Ví dụ dùng API tensor hiện có để biến đổi điểm số, chọn điểm cao nhất và tính giá trị loss. Đây là toán học liên quan đến AI, chưa phải mô hình đã huấn luyện hay hệ thống dự đoán hoàn chỉnh.</span></p>
         </div>
       </div>
@@ -367,6 +373,35 @@
       setLanguage(savedLanguage === 'vi' ? 'vi' : 'en', false);
     } catch (_) { setLanguage('en', false); }
     languageButtons.forEach((button) => button.addEventListener('click', () => setLanguage(button.dataset.languageChoice)));
+
+    document.querySelectorAll('.copy-button').forEach((button) => {
+      button.hidden = false;
+      button.addEventListener('click', async () => {
+        const status = document.getElementById(button.dataset.statusTarget);
+        try {
+          if (navigator.clipboard && window.isSecureContext) {
+            await navigator.clipboard.writeText(button.dataset.copyValue);
+          } else {
+            const field = document.createElement('textarea');
+            field.value = button.dataset.copyValue;
+            field.setAttribute('readonly', '');
+            field.style.position = 'fixed';
+            field.style.opacity = '0';
+            document.body.appendChild(field);
+            field.select();
+            const copied = document.execCommand('copy');
+            field.remove();
+            if (!copied) throw new Error('Clipboard copy was unavailable.');
+          }
+          const isVietnamese = document.body.dataset.language === 'vi';
+          status.textContent = isVietnamese ? button.dataset.copySuccessVi : button.dataset.copySuccessEn;
+        } catch (_) {
+          status.textContent = document.body.dataset.language === 'vi'
+            ? 'Không thể sao chép tự động. Hãy chọn và sao chép đoạn mã thủ công.'
+            : 'Could not copy automatically. Select and copy the code manually.';
+        }
+      });
+    });
 
     const shareButton = document.getElementById('share-pnh');
     const shareStatus = document.getElementById('share-status');

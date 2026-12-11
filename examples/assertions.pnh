@@ -1,0 +1,8 @@
+# assert(condition) continues when the condition is truthy.
+# An optional string is shown in the runtime error when the condition is false.
+
+var processed = 12 + 8
+assert(processed == 20)
+assert(processed < 25, "processed value exceeded the expected limit")
+
+print("Checks passed for {processed}.")

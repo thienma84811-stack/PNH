@@ -10,6 +10,7 @@
 
 ## Baseline capabilities recorded by the historical test report
 - **PNH language syntax:** `x = 10`, `const`, `port: int = 8080`, `def ... as ...:`, `=>`, `fast def`, `region name:`, `use module`.
+- **Built-in assertions:** `assert(condition)` and `assert(condition, "message")` work in the interpreter and VM; a false condition stops execution with a diagnostic.
 - **`.pnhc` Bytecode & VM (`src/vm/`):** Compiles source to binary bytecode and executes it on the PNH VM; the PNH executable/runtime is still required.
 - **Machine / Hardware Engine (`use machine`):** `machine.os()`, `machine.arch()`, `machine.cpu_cores()`, `machine.memory_mb()`, `machine.clock_ms()`.
 - **Numerical Tensor Module (`use tensor`):** `tensor.from`, `tensor.zeros`, `tensor.ones`, `tensor.relu`, `tensor.sum`, `tensor.shape`, native `@` matrix multiplication & `+` broadcast.

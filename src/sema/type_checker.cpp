@@ -58,6 +58,7 @@ TypeChecker::TypeChecker(DiagnosticEngine& diag) : diag_(diag) {
         define(name, std::move(info));
     };
     add_builtin("print", "void");
+    add_builtin("assert", "void");
     add_builtin("len", "int");
     add_builtin("str", "str");
     add_builtin("int", "int");

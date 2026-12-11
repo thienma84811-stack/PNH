@@ -247,6 +247,19 @@ void Interpreter::register_builtins() {
         return Value();
     })), false);
 
+    globals_->define("assert", Value(NativeFn([](const std::vector<Value>& args, const SourceLocation& loc) -> Value {
+        if (args.empty() || args.size() > 2)
+            throw PnhRuntimeError("PNH-E304", loc, "assert() expects a condition and an optional string message.");
+        if (args.size() == 2 && !args[1].is_string())
+            throw PnhRuntimeError("PNH-E301", loc, "assert() message must be a string.");
+        if (!args[0].is_truthy()) {
+            const std::string message = args.size() == 2 ? std::get<std::string>(args[1].data) : "condition was false";
+            throw PnhRuntimeError("PNH-E324", loc, "Assertion failed: " + message,
+                                  "Check the condition or update the expected value.");
+        }
+        return Value();
+    })), false);
+
     globals_->define("len", Value(NativeFn([](const std::vector<Value>& args, const SourceLocation& loc) -> Value {
         if (args.size() != 1) {
             throw PnhRuntimeError("PNH-E304", loc, "len() expects exactly 1 argument.");

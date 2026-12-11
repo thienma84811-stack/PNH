@@ -24,6 +24,8 @@ print("Hello, {name}!")
 
 Here, `name` stores text and `print` displays it. The guides explain variables and functions step by step.
 
+Use `assert(condition)` to stop when an assumption is false, or pass a message with `assert(condition, "message")`. It works in both the interpreter and bytecode VM. See [`examples/assertions.pnh`](examples/assertions.pnh).
+
 ## What is PNH?
 
 PNH is an experimental, general-purpose programming language. Its current focus is making CPU and numerical operations approachable in a small language. It can check source code, run it in an interpreter, or compile supported programs to PNH bytecode and run them in its virtual machine. The production compiler and runtime are currently written in C++20. Some newer features only work in the interpreter.
@@ -98,7 +100,7 @@ PNH also includes 20 additional interpreter modules: `json`, `csv`, `time`, `uui
 
 `regex.is_match` uses the C++ standard backtracking regex engine, so its accepted inputs are deliberately restricted: patterns are limited to 256 bytes, input strings to 64 KiB, alternation and numeric backreferences are rejected, and a pattern may contain at most one quantifier. This reduces common pathological cases but is not a hard real-time guarantee; avoid using it on untrusted patterns.
 
-For typed variable examples, see `examples/typed_collections.pnh`. `examples/ai_variables_120.pnh` shows 120 variables for an AI-style numerical workflow, including experiment settings, typed lists and maps, tensors, and evaluation values. `examples/library_variables_500.pnh` has 500 declarations split evenly across the 20 additional standard-library modules (25 per module); it demonstrates their returned values and does not add these names to PNH's global scope. These examples demonstrate language building blocks and do not train a model.
+For typed variable examples, see `examples/typed_collections.pnh`. `examples/ai_variables_120.pnh` shows 120 variables for an AI-style numerical workflow, including experiment settings, typed lists and maps, tensors, and evaluation values. `examples/library_variables_500.pnh` and `examples/library_variables_500_more.pnh` provide 1,000 sample declarations in total (500 per file, 25 per module in each); they demonstrate module return values and do not add these names to PNH's global scope. These examples demonstrate language building blocks and do not train a model.
 
 The runnable programs are in `examples/`. Non-runnable syntax sketches are kept separately in `drafts/` so they are not mistaken for working examples. Project status, known issues, design notes, and planned work are in [PROJECT_STATUS.md](PROJECT_STATUS.md), [KNOWN_ISSUES.md](KNOWN_ISSUES.md), [ARCHITECTURE.md](ARCHITECTURE.md), and [ROADMAP.md](ROADMAP.md). [TEST_REPORT.md](TEST_REPORT.md) separates the historical baseline from follow-up validation and lists each run's scope.
 
