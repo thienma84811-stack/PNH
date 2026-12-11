@@ -1,6 +1,6 @@
 # PNH Project Status
 
-**Last Updated:** 2026-12-10  
+**Last Updated:** 2026-12-11
 **Current Version:** `0.4.0-alpha` (Codename: Black Panther)  
 **Current Phase:** Phase 9 bootstrap – PNH-written lexer prototype; production compiler/runtime still implemented in C++
 
@@ -15,10 +15,11 @@
 - **Numerical Tensor Module (`use tensor`):** `tensor.from`, `tensor.zeros`, `tensor.ones`, `tensor.relu`, `tensor.sum`, `tensor.shape`, native `@` matrix multiplication & `+` broadcast.
 - **Web / Networking Engine (`use web`):** Real Winsock2 HTTP/1.1 `web.serve_once(port, body)` and `web.get(host, port, path)`.
 - **File System (`use fs`):** `fs.read`, `fs.write`, `fs.exists`.
-- **Standard math (`use math`):** Scalar constants and common functions are implemented for the interpreter with domain and finite-value checks; VM native-module parity remains pending.
+- **Standard math (`use math`):** Scalar constants and an expanded set of arithmetic, angle, rounding, distance, trigonometric, and number-checking functions are implemented for the interpreter with domain and finite-value checks; VM native-module parity remains pending.
 - **Standard strings (`use str`):** Trim, ASCII case conversion, search/prefix/suffix checks, replacement, splitting, and joining run through the interpreter; Unicode-aware case conversion and VM parity are pending.
-- **Random and statistics modules:** `use random` supports seeded random values, ranges, selection, shuffle, and sampling; `use stats` provides numeric-list summaries and min-max normalization. Both currently run through the interpreter only.
+- **Random, statistics, and collections modules:** `use random` supports seeded random values, ranges, selection, shuffle, and sampling; `use stats` provides numeric-list summaries and min-max normalization; `use collections` provides list transforms, search, numeric summaries, and grouping helpers. These currently run through the interpreter only.
 - **Additional standard modules:** Added `json`, `csv`, `time`, `uuid`, `base64`, `url`, `hash`, `regex`, `path`, `env`, `log`, `validate`, `text`, `data`, `set`, `queue`, `stack`, `buffer`, and `compress`. APIs are deliberately scoped and interpreter-only; see README for supported operations and missing counterparts.
+- **UTF-8 text helpers:** `text` now validates UTF-8 and supports code-point counting, indexing, slicing, splitting, reversing, and conversion from Unicode scalar values. Indexes count code points, not user-perceived grapheme clusters; `examples/text_utf8.pnh` demonstrates Vietnamese text.
 - **CPU numeric helpers (`use machine`):** AVX2-dispatched `vector_add`/`vector_mul`/`dot`, scalar fallback, SIMD backend query, and thresholded `parallel_sum` (sequential up to 16,384 values; larger inputs use bounded worker chunks).
 - **VM collections:** map literal/lookup/indexed assignment, list indexed assignment, and checked list/string indexing; `.pnhc` v2 writer with v1/v2 reader.
 

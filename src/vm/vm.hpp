@@ -18,6 +18,7 @@ struct VMLimits {
     uint64_t instruction_budget = 10'000'000;
     size_t max_stack_values = 1'000'000;
     size_t max_call_depth = 1024;
+    size_t max_collection_items = 1'000'000;
 };
 
 struct VMValue;

@@ -362,6 +362,8 @@ void Interpreter::register_builtins() {
         }
         auto list = std::get<ListPtr>(args[0].data);
         if (!list) throw PnhRuntimeError("PNH-E305", loc, "push() received an invalid list.");
+        if (list->size() >= kCollectionItemLimit)
+            throw PnhRuntimeError("PNH-E323", loc, "Collection item limit exceeded (1,000,000 items).");
         list->push_back(args[1]);
         return Value();
     })), false);
@@ -558,7 +560,7 @@ void Interpreter::exec_stmt(const StmtPtr& stmt) {
         if (!register_builtin_module(us->module_path, globals_, us->loc)) {
             throw PnhRuntimeError("PNH-E320", us->loc,
                                   "Unknown module '" + us->module_path + "'.",
-                                  "Available builtin modules: machine, tensor, color, image, web, fs, memory.");
+                                  "Available builtin modules include machine, tensor, color, image, web, fs, memory, math, stats, text, and collections.");
         }
         return;
     }
@@ -590,6 +592,8 @@ Value Interpreter::eval_expr(const ExprPtr& expr) {
     }
 
     if (auto e = std::dynamic_pointer_cast<ListExpr>(expr)) {
+        if (e->elements.size() > kCollectionItemLimit)
+            throw PnhRuntimeError("PNH-E323", e->loc, "Collection item limit exceeded (1,000,000 items).");
         auto vec = std::make_shared<std::vector<Value>>();
         vec->reserve(e->elements.size());
         for (const auto& el : e->elements) vec->push_back(eval_expr(el));
@@ -597,6 +601,8 @@ Value Interpreter::eval_expr(const ExprPtr& expr) {
     }
 
     if (auto e = std::dynamic_pointer_cast<MapExpr>(expr)) {
+        if (e->entries.size() > kCollectionItemLimit)
+            throw PnhRuntimeError("PNH-E323", e->loc, "Collection item limit exceeded (1,000,000 items).");
         auto mp = std::make_shared<std::unordered_map<std::string, Value>>();
         mp->reserve(e->entries.size());
         for (const auto& [k, v] : e->entries) {
@@ -662,7 +668,11 @@ Value Interpreter::eval_expr(const ExprPtr& expr) {
                 return val;
             }
             if (std::holds_alternative<MapPtr>(container.data)) {
-                (*std::get<MapPtr>(container.data))[key.to_string()] = val;
+                auto& map = *std::get<MapPtr>(container.data);
+                const std::string map_key = key.to_string();
+                if (!map.contains(map_key) && map.size() >= kCollectionItemLimit)
+                    throw PnhRuntimeError("PNH-E323", e->loc, "Collection item limit exceeded (1,000,000 items).");
+                map[map_key] = val;
                 return val;
             }
         }

@@ -4,8 +4,17 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#0b1018">
-  <meta name="description" content="PNH is an experimental AI programming language project with CPU tensor math and readable tools for exploring machine learning foundations.">
-  <title>PNH — An experimental language for AI computing</title>
+  <meta name="description" content="Meet PNH, an experimental programming language for exploring CPU-based data processing and numerical computing. Try the examples and share feedback.">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="PNH — Experimental CPU and numerical computing language">
+  <meta property="og:description" content="Explore PNH's interpreter, bytecode VM, CPU numeric helpers, and early tensor operations. Alpha project with beginner guides and runnable examples.">
+  <meta property="og:url" content="https://thienma84811-stack.github.io/PNH/">
+  <meta property="og:image" content="https://thienma84811-stack.github.io/PNH/assets/pnh-social-preview.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="PNH Black Panther, an experimental language for CPU-based AI and numerical computing">
+  <meta name="twitter:card" content="summary_large_image">
+  <title>PNH — Experimental CPU and numerical computing language</title>
   <style>
     :root {
       color-scheme: dark;
@@ -52,7 +61,7 @@
     .wrap { width: min(var(--max), calc(100% - 40px)); margin-inline: auto; }
     .scroll-progress { position: fixed; inset: 0 auto auto 0; z-index: 20; width: 100%; height: 3px; background: transparent; }
     .scroll-progress span { display: block; width: 0; height: 100%; background: linear-gradient(90deg, var(--mint), var(--blue)); box-shadow: 0 0 14px #83f0c299; }
-    .top { position: relative; display: flex; align-items: center; justify-content: space-between; padding: 20px 0; border-bottom: 1px solid #27374a99; animation: enter-down .7s both; }
+    .top { position: sticky; top: 0; z-index: 15; display: flex; align-items: center; justify-content: space-between; padding: 14px 0; border-bottom: 1px solid #27374a99; background: #0b1018d9; backdrop-filter: blur(18px); animation: enter-down .7s both; }
     .brand { display: inline-flex; gap: 12px; align-items: center; color: var(--text); text-decoration: none; font-weight: 760; letter-spacing: .055em; }
     .mark { position: relative; display: grid; place-items: center; width: 44px; height: 44px; border: 1px solid #487b69; border-radius: 14px; background: linear-gradient(145deg, #17352c, #102019); color: var(--mint); box-shadow: 0 0 22px #83f0c21f; animation: mark-float 4s ease-in-out infinite; transition: transform .3s ease, box-shadow .3s ease; }
     .mark::after { position: absolute; inset: -5px; border: 1px solid #8af0c240; border-radius: 17px; content: ""; opacity: 0; transform: scale(.86); transition: opacity .3s ease, transform .3s ease; }
@@ -79,7 +88,46 @@
     .lang-btn { min-width: 34px; padding: 4px 8px; border: 0; border-radius: 999px; background: transparent; color: var(--muted); font-size: 11px; font-weight: 800; letter-spacing: .05em; cursor: pointer; transition: color .2s, background .2s, box-shadow .2s, transform .2s; }
     .lang-btn:hover { color: var(--text); transform: scale(1.06); }
     .lang-btn[aria-pressed="true"] { background: #83f0c21c; color: var(--mint); box-shadow: inset 0 0 0 1px #83f0c255; }
-    .hero { position: relative; max-width: 870px; padding: 92px 0 64px; }
+    .hero { position: relative; max-width: none; padding: 76px 0 48px; }
+    .hero-layout { display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(330px, .95fr); gap: clamp(26px, 5vw, 64px); align-items: center; }
+    .hero-copy { min-width: 0; }
+    .hero-console { position: relative; overflow: hidden; border: 1px solid #47647a88; border-radius: 20px; background: linear-gradient(145deg, #152334f2, #0b111bf5 75%); box-shadow: 0 28px 80px #0006, inset 0 1px #ffffff12, 0 0 48px #4f9fff0d; transform: perspective(1200px) rotateY(-4deg) rotateX(2deg); transition: transform .4s ease, border-color .3s ease, box-shadow .3s ease; }
+    .hero-console:hover { transform: perspective(1200px) rotateY(0) rotateX(0) translateY(-4px); border-color: #83b9ff88; box-shadow: 0 34px 90px #0008, inset 0 1px #ffffff16, 0 0 54px #4f9fff15; }
+    .console-top { display: flex; justify-content: space-between; align-items: center; padding: 14px 17px; border-bottom: 1px solid #ffffff12; color: #9fb0c5; font: 12px ui-monospace, Consolas, monospace; }
+    .console-dots { display: flex; gap: 6px; }
+    .console-dots i { width: 8px; height: 8px; border-radius: 50%; background: #ff6b72; }
+    .console-dots i:nth-child(2) { background: #f6cb68; }
+    .console-dots i:nth-child(3) { background: #71dfaa; }
+    .console-body { padding: 20px 21px 16px; font: 13px/1.9 ui-monospace, SFMono-Regular, Consolas, monospace; color: #d9e7f7; }
+    .console-line { display: grid; grid-template-columns: 24px 1fr; gap: 12px; white-space: nowrap; }
+    .console-line > span:first-child { color: #60758c; user-select: none; }
+    .syntax-key { color: #8bd5ff; }
+    .syntax-fn { color: #9bf0c7; }
+    .syntax-str { color: #f0ce8a; }
+    .console-output { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 12px 16px 16px; padding: 13px 14px; border: 1px solid #83f0c226; border-radius: 12px; background: linear-gradient(110deg, #83f0c20d, #83b9ff0b); }
+    .console-output small { display: block; color: #8194a9; font: 10px ui-monospace, Consolas, monospace; letter-spacing: .08em; text-transform: uppercase; }
+    .console-output strong { color: var(--mint-light); font: 700 16px ui-monospace, Consolas, monospace; }
+    .console-bars { display: flex; height: 36px; align-items: end; gap: 4px; }
+    .console-bars i { width: 7px; border-radius: 4px 4px 2px 2px; background: linear-gradient(#9af4cd, #4789ad); animation: bar-pulse 2.4s ease-in-out infinite alternate; }
+    .console-bars i:nth-child(1) { height: 40%; }
+    .console-bars i:nth-child(2) { height: 70%; animation-delay: -.6s; }
+    .console-bars i:nth-child(3) { height: 52%; animation-delay: -1.1s; }
+    .console-bars i:nth-child(4) { height: 94%; animation-delay: -.3s; }
+    .console-bars i:nth-child(5) { height: 63%; animation-delay: -1.5s; }
+    .console-caption { padding: 0 17px 15px; color: #8294a8; font-size: 11px; }
+    .feedback-panel { display: grid; grid-template-columns: .85fr 1.15fr; gap: 28px; padding: clamp(22px, 4vw, 38px); border: 1px solid #456a6188; border-radius: 22px; background: radial-gradient(ellipse at 0 0, #83f0c214, transparent 45%), linear-gradient(145deg, #14231f, #111a27 72%); box-shadow: 0 22px 60px #0004, inset 0 1px #ffffff0b; }
+    .feedback-copy h2 { margin: 0 0 12px; font-size: clamp(26px, 4vw, 36px); line-height: 1.12; letter-spacing: -.04em; }
+    .feedback-copy p { margin: 0 0 18px; color: var(--muted); }
+    .feedback-note { padding: 12px 14px; border: 1px solid #83b9ff2a; border-radius: 12px; background: #83b9ff0b; color: #b8c9dc; font-size: 13px; }
+    .feedback-note strong { color: #a9ceff; }
+    .feedback-form { display: grid; gap: 14px; }
+    .feedback-form label { display: grid; gap: 7px; color: #dce7f2; font-size: 13px; font-weight: 700; }
+    .feedback-form select, .feedback-form textarea { width: 100%; border: 1px solid #34475a; border-radius: 11px; outline: none; background: #0b121c; color: var(--text); font: inherit; transition: border-color .2s ease, box-shadow .2s ease; }
+    .feedback-form select { min-height: 44px; padding: 0 12px; }
+    .feedback-form textarea { min-height: 132px; resize: vertical; padding: 12px; line-height: 1.55; }
+    .feedback-form select:focus, .feedback-form textarea:focus { border-color: var(--mint); box-shadow: 0 0 0 3px #83f0c21c; }
+    .feedback-form textarea::placeholder { color: #72849a; }
+    .feedback-form .btn { justify-self: start; cursor: pointer; }
     .hero::after { position: absolute; top: 74px; right: -26px; width: 170px; height: 140px; background: radial-gradient(circle at 22% 28%, #8af0c2 0 2px, transparent 3px), radial-gradient(circle at 76% 20%, #83b9ff 0 2px, transparent 3px), radial-gradient(circle at 63% 76%, #8af0c2 0 2px, transparent 3px), linear-gradient(31deg, transparent 49.5%, #83f0c22b 50%, transparent 50.5%), linear-gradient(145deg, transparent 49.5%, #83b9ff24 50%, transparent 50.5%); content: ""; opacity: .62; mask-image: radial-gradient(ellipse, #000 20%, transparent 72%); animation: circuit-drift 8s ease-in-out infinite alternate; pointer-events: none; }
     .eyebrow { display: inline-flex; align-items: center; gap: 9px; color: var(--mint); font-size: 12px; font-weight: 750; letter-spacing: .15em; text-transform: uppercase; animation: enter-up .7s .08s both; }
     .eyebrow::before { width: 20px; height: 1px; background: var(--mint); content: ""; box-shadow: 0 0 9px var(--mint); }
@@ -138,12 +186,16 @@
     @keyframes orbit-breathe { 0%, 100% { transform: scale(.96); opacity: .72; } 50% { transform: scale(1.08); opacity: 1; } }
     @keyframes monogram-glow { 0%, 100% { box-shadow: 0 0 20px #83f0c21a; } 50% { box-shadow: 0 0 35px #83f0c248; } }
     @keyframes monogram-ring { 0% { opacity: .45; transform: scale(.94); } 100% { opacity: 0; transform: scale(1.28); } }
+    @keyframes bar-pulse { from { filter: brightness(.75); transform: scaleY(.78); transform-origin: bottom; } to { filter: brightness(1.2); transform: scaleY(1); transform-origin: bottom; } }
 
     @media (max-width: 760px) {
       .grid, .split { grid-template-columns: 1fr; }
+      .feedback-panel { grid-template-columns: 1fr; gap: 20px; }
       .nav { gap: 12px; }
       .nav .hide-mobile { display: none; }
       .hero { padding: 64px 0 46px; }
+      .hero-layout { grid-template-columns: 1fr; gap: 30px; }
+      .hero-console { max-width: 560px; transform: none; }
       .hero::after { top: 20px; right: -20px; width: 110px; height: 90px; opacity: .35; }
       .founder-card { gap: 14px; padding: 18px; }
       .founder-monogram { width: 58px; height: 58px; border-radius: 18px; }
@@ -162,6 +214,7 @@
       <a class="hide-mobile" href="#about"><span class="en">About</span><span class="vi">Giới thiệu</span></a>
       <a class="hide-mobile" href="#ai"><span class="en">AI path</span><span class="vi">Hướng AI</span></a>
       <a class="hide-mobile" href="#try"><span class="en">Try it</span><span class="vi">Thử PNH</span></a>
+      <a class="hide-mobile" href="#feedback"><span class="en">Feedback</span><span class="vi">Góp ý</span></a>
       <a class="hide-mobile" href="#project"><span class="en">Project</span><span class="vi">Dự án</span></a>
       <div class="lang-switch" role="group" aria-label="Language / Ngôn ngữ">
         <button class="lang-btn" type="button" data-language-choice="en" aria-pressed="true" aria-label="Show English">EN</button>
@@ -171,13 +224,33 @@
   </header>
   <main id="top" class="wrap">
     <section class="hero">
-      <div class="eyebrow"><span class="en">An experimental language for AI computing</span><span class="vi">Ngôn ngữ thử nghiệm hướng tới tính toán AI</span></div>
-      <h1><span class="en">Build AI foundations, one tensor at a time.</span><span class="vi">Xây nền tảng AI, bắt đầu từ từng tensor.</span></h1>
-      <p class="lead"><span class="en">PNH is an independent, experimental programming language exploring a clear path for AI and data computing. Its current CPU tensor tools let you inspect matrix operations, activations, and loss calculations in readable code.</span><span class="vi">PNH là ngôn ngữ lập trình độc lập đang thử nghiệm hướng phát triển cho AI và xử lý dữ liệu. Các công cụ tensor trên CPU hiện có giúp bạn tìm hiểu phép toán ma trận, hàm kích hoạt và hàm mất mát bằng mã dễ đọc.</span></p>
-      <div class="actions">
-        <a class="btn primary" href="https://github.com/thienma84811-stack/PNH"><span class="en">View source on GitHub ↗</span><span class="vi">Xem mã nguồn trên GitHub ↗</span></a>
-        <a class="btn" href="GETTING_STARTED.en.md"><span class="en">Get started</span><span class="vi">Bắt đầu học PNH</span></a>
-        <a class="btn" href="https://github.com/thienma84811-stack/PNH/tree/main/examples"><span class="en">Browse examples ↗</span><span class="vi">Xem các ví dụ ↗</span></a>
+      <div class="hero-layout">
+        <div class="hero-copy">
+          <div class="eyebrow"><span class="en">An experimental language for AI computing</span><span class="vi">Ngôn ngữ thử nghiệm hướng tới tính toán AI</span></div>
+          <h1><span class="en">Build AI foundations, one tensor at a time.</span><span class="vi">Xây nền tảng AI, bắt đầu từ từng tensor.</span></h1>
+          <p class="lead"><span class="en">PNH is an independent, experimental programming language exploring a clear path for AI and data computing. Its current CPU tensor tools let you inspect matrix operations, activations, and loss calculations in readable code.</span><span class="vi">PNH là ngôn ngữ lập trình độc lập đang thử nghiệm hướng phát triển cho AI và xử lý dữ liệu. Các công cụ tensor trên CPU hiện có giúp bạn tìm hiểu phép toán ma trận, hàm kích hoạt và hàm mất mát bằng mã dễ đọc.</span></p>
+          <div class="actions">
+            <a class="btn primary" href="https://github.com/thienma84811-stack/PNH"><span class="en">View source on GitHub ↗</span><span class="vi">Xem mã nguồn trên GitHub ↗</span></a>
+            <a class="btn" href="GETTING_STARTED.en.md"><span class="en">Get started</span><span class="vi">Bắt đầu học PNH</span></a>
+            <a class="btn" href="https://github.com/thienma84811-stack/PNH/tree/main/examples"><span class="en">Browse examples ↗</span><span class="vi">Xem các ví dụ ↗</span></a>
+            <button class="btn" type="button" id="share-pnh"><span class="en">Share PNH ↗</span><span class="vi">Chia sẻ PNH ↗</span></button>
+          </div>
+          <p class="sub" id="share-status" aria-live="polite" hidden></p>
+        </div>
+        <div class="hero-console" aria-label="PNH tensor example preview">
+          <div class="console-top"><span class="console-dots" aria-hidden="true"><i></i><i></i><i></i></span><span>PNH / tensor-demo.pnh</span><span>CPU</span></div>
+          <div class="console-body" aria-label="Example PNH tensor code">
+            <div class="console-line"><span>01</span><span><span class="syntax-key">use</span> tensor</span></div>
+            <div class="console-line"><span>02</span><span></span></div>
+            <div class="console-line"><span>03</span><span>scores = tensor.from([[<span class="syntax-str">1.0</span>, <span class="syntax-str">2.0</span>, <span class="syntax-str">0.5</span>]])</span></div>
+            <div class="console-line"><span>04</span><span>prob = tensor.softmax(scores)</span></div>
+            <div class="console-line"><span>05</span><span>choice = tensor.argmax(scores)</span></div>
+            <div class="console-line"><span>06</span><span></span></div>
+            <div class="console-line"><span>07</span><span><span class="syntax-fn">print</span>(<span class="syntax-str">"Prediction: {choice}"</span>)</span></div>
+          </div>
+          <div class="console-output"><div><small><span class="en">Sample output</span><span class="vi">Kết quả mẫu</span></small><strong>Prediction: 1</strong></div><div class="console-bars" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div></div>
+          <div class="console-caption"><span class="en">A small, inspectable CPU tensor workflow</span><span class="vi">Quy trình tensor CPU nhỏ gọn, dễ quan sát</span></div>
+        </div>
       </div>
       <div class="notice reveal"><strong><span class="en">AI foundations, early stage:</span><span class="vi">Nền tảng AI đang ở giai đoạn đầu:</span></strong> <span class="en">PNH currently provides basic 2D CPU tensor operations and numerical functions. It does not yet include a complete model training or deployment system. Features and platform support are limited; see known limitations before relying on it.</span><span class="vi">PNH hiện có các phép toán tensor 2D cơ bản trên CPU và hàm tính toán số. Ngôn ngữ chưa có hệ thống hoàn chỉnh để huấn luyện hoặc triển khai mô hình. Tính năng và nền tảng còn hạn chế; hãy xem các giới hạn đã biết trước khi sử dụng.</span></div>
     </section>
@@ -225,6 +298,29 @@
       </div>
       <p class="notice"><strong><span class="en">Performance claims:</span><span class="vi">Cam kết hiệu năng:</span></strong> <span class="en">PNH makes no claim of being faster than C++, Python, or Rust. Any future comparison should include reproducible benchmarks on named hardware.</span><span class="vi">PNH chưa tuyên bố nhanh hơn C++, Python hay Rust. Mọi so sánh trong tương lai cần có benchmark tái lập và ghi rõ phần cứng.</span></p>
     </section>
+    <section id="feedback" class="section reveal">
+      <div class="feedback-panel">
+        <div class="feedback-copy">
+          <div class="eyebrow"><span class="en">Your voice shapes PNH</span><span class="vi">Ý kiến của bạn giúp PNH tốt hơn</span></div>
+          <h2><span class="en">Send an idea or report a problem</span><span class="vi">Gửi ý tưởng hoặc báo lỗi</span></h2>
+          <p><span class="en">Tell us what would make PNH clearer, more useful, or easier to learn. Small, specific suggestions are especially helpful.</span><span class="vi">Hãy chia sẻ điều gì sẽ giúp PNH dễ hiểu, hữu ích hoặc dễ học hơn. Góp ý ngắn gọn và cụ thể sẽ rất hữu ích.</span></p>
+          <div class="feedback-note"><strong><span class="en">Your privacy:</span><span class="vi">Quyền riêng tư:</span></strong> <span class="en">Your message stays in this page. After checking it, we’ll show a link to GitHub so you can copy and submit it yourself.</span><span class="vi">Lời góp ý chỉ nằm trên trang này. Sau khi kiểm tra nội dung, trang sẽ hiện liên kết GitHub để bạn tự sao chép và gửi.</span></div>
+        </div>
+        <form class="feedback-form" id="feedback-form">
+          <label for="feedback-kind"><span class="en">What is your feedback about?</span><span class="vi">Bạn muốn góp ý về điều gì?</span></label>
+          <select id="feedback-kind" name="kind">
+            <option value="Idea">💡 Feature idea / Ý tưởng tính năng</option>
+            <option value="Bug">🛠️ Bug report / Báo lỗi</option>
+            <option value="Docs">📚 Documentation / Tài liệu</option>
+            <option value="Other">💬 Other feedback / Góp ý khác</option>
+          </select>
+          <label for="feedback-message"><span class="en">Your suggestion</span><span class="vi">Nội dung góp ý</span></label>
+          <textarea id="feedback-message" name="message" minlength="10" maxlength="4000" required placeholder="What should we improve? Add an example if you can."></textarea>
+          <button class="btn primary" type="submit"><span class="en">Prepare my feedback</span><span class="vi">Kiểm tra góp ý</span></button>
+          <div class="feedback-note" id="feedback-next-step" hidden aria-live="polite"><strong><span class="en">Ready to share:</span><span class="vi">Đã sẵn sàng:</span></strong> <span class="en">Copy your message above, then open GitHub and paste it into a new issue.</span><span class="vi">Sao chép nội dung ở trên, rồi mở GitHub và dán vào issue mới.</span> <a href="https://github.com/thienma84811-stack/PNH/issues/new/choose"><span class="en">Open GitHub issues ↗</span><span class="vi">Mở GitHub issues ↗</span></a></div>
+        </form>
+      </div>
+    </section>
     <section id="project" class="section reveal">
       <h2><span class="en">Help make PNH better</span><span class="vi">Cùng giúp PNH tốt hơn</span></h2>
       <p class="sub"><span class="en">Useful feedback starts with a small, reproducible example and your build details. Bug reports, documentation improvements, and beginner feedback are all welcome.</span><span class="vi">Góp ý hữu ích thường có ví dụ nhỏ để tái hiện lỗi cùng thông tin cách build. Báo lỗi, sửa tài liệu và nhận xét từ người mới đều được chào đón.</span></p>
@@ -256,6 +352,12 @@
         const active = button.dataset.languageChoice === language;
         button.setAttribute('aria-pressed', String(active));
       });
+      const messageField = document.getElementById('feedback-message');
+      if (messageField) {
+        messageField.placeholder = language === 'vi'
+          ? 'Bạn muốn cải thiện điều gì? Có thể thêm ví dụ hoặc cách tái hiện lỗi.'
+          : 'What should we improve? Add an example if you can.';
+      }
       if (remember) {
         try { localStorage.setItem('pnh-language', language); } catch (_) { /* Storage may be disabled. */ }
       }
@@ -265,6 +367,46 @@
       setLanguage(savedLanguage === 'vi' ? 'vi' : 'en', false);
     } catch (_) { setLanguage('en', false); }
     languageButtons.forEach((button) => button.addEventListener('click', () => setLanguage(button.dataset.languageChoice)));
+
+    const shareButton = document.getElementById('share-pnh');
+    const shareStatus = document.getElementById('share-status');
+    if (shareButton && shareStatus) {
+      shareButton.addEventListener('click', async () => {
+        const isVietnamese = document.body.dataset.language === 'vi';
+        const shareData = {
+          title: 'PNH — Black Panther',
+          text: isVietnamese
+            ? 'Khám phá PNH, ngôn ngữ lập trình thử nghiệm về tính toán CPU và AI.'
+            : 'Explore PNH, an experimental programming language for CPU and AI computing.',
+          url: window.location.href
+        };
+        try {
+          if (navigator.share) {
+            await navigator.share(shareData);
+            shareStatus.textContent = isVietnamese ? 'Đã mở chức năng chia sẻ.' : 'Share options opened.';
+          } else if (navigator.clipboard && window.isSecureContext) {
+            await navigator.clipboard.writeText(shareData.url);
+            shareStatus.textContent = isVietnamese ? 'Đã sao chép liên kết trang PNH.' : 'PNH page link copied.';
+          } else {
+            window.prompt(isVietnamese ? 'Sao chép liên kết trang PNH:' : 'Copy the PNH page link:', shareData.url);
+            shareStatus.textContent = isVietnamese ? 'Hãy sao chép liên kết để chia sẻ.' : 'Copy the link to share it.';
+          }
+        } catch (error) {
+          if (error && error.name === 'AbortError') return;
+          shareStatus.textContent = isVietnamese ? 'Không thể chia sẻ tự động. Hãy dùng liên kết trang này.' : 'Automatic sharing is unavailable. You can share this page link.';
+        }
+        shareStatus.hidden = false;
+      });
+    }
+
+    const feedbackForm = document.getElementById('feedback-form');
+    if (feedbackForm) {
+      feedbackForm.addEventListener('submit', (event) => {
+        event.preventDefault();
+        if (!feedbackForm.reportValidity()) return;
+        document.getElementById('feedback-next-step').hidden = false;
+      });
+    }
 
     const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     const revealItems = document.querySelectorAll('.reveal');

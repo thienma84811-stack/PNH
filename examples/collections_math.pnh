@@ -1,0 +1,29 @@
+use collections
+use math
+
+var values: list<int> = [5, 2, 5, 8, 3]
+var extended_values: list<int> = collections.concat(values, [13, 21])
+var distinct_values: list<int> = collections.unique(extended_values)
+var sorted_values: list<float> = collections.sort_numeric(extended_values)
+var first_three: list<int> = collections.take(extended_values, 3)
+var remaining: list<int> = collections.drop(extended_values, 3)
+var groups: list<list<int>> = collections.chunk(extended_values, 3)
+
+print("Items: {len(extended_values)}")
+print("Unique values: {distinct_values}")
+print("Sorted: {sorted_values}")
+print("First item: {collections.first(values)}")
+print("Last item: {collections.last(values)}")
+print("Contains 8: {collections.contains(values, 8)}")
+print("Index of 8: {collections.index_of(values, 8)}")
+print("Count of 5: {collections.count(values, 5)}")
+print("Sum and mean: {collections.sum(values)}, {collections.mean(values)}")
+print("Min and max: {collections.min(values)}, {collections.max(values)}")
+print("Chunks: {groups}")
+print("Flattened: {collections.flatten(groups)}")
+print("Enumerated: {collections.enumerate(first_three)}")
+print("Zipped: {collections.zip(first_three, remaining)}")
+print("Reverse: {collections.reverse(values)}")
+print("Take/drop: {first_three} / {remaining}")
+print("Math: {math.hypot(3, 4)}; {math.degrees(math.pi)} degrees")
+print("Interpolation: {math.lerp(10, 20, 0.25)}")

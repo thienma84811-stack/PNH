@@ -1,0 +1,20 @@
+use text
+
+var greeting = "Tiếng Việt PNH"
+var character_total = text.char_count(greeting)
+var first_character = text.char_at(greeting, 0)
+var final_character = text.char_at(greeting, -1)
+var middle = text.slice(greeting, 1, 6)
+var characters = text.split_chars(greeting)
+var reversed = text.reverse(greeting)
+var first_codepoint = text.codepoint_at(greeting, 0)
+var letter_a = text.from_codepoint(65)
+
+print("Greeting: {greeting}")
+print("Code points: {character_total}")
+print("First / last: {first_character} / {final_character}")
+print("Slice: {middle}")
+print("Characters: {characters}")
+print("Reversed: {reversed}")
+print("First code point / A: {first_codepoint} / {letter_a}")
+print("Valid UTF-8: {text.is_valid_utf8(greeting)}")

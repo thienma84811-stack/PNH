@@ -6,6 +6,7 @@
 #include <cmath>
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <cstdlib>
 #include <fstream>
 #include <functional>
@@ -64,6 +65,61 @@ std::vector<double> read_numeric_list(const Value& value, const char* module_fun
         values.push_back(number);
     }
     return values;
+}
+
+bool utf8_boundaries(const std::string& text, std::vector<size_t>& boundaries) {
+    boundaries.clear();
+    boundaries.reserve(text.size() + 1);
+    size_t i = 0;
+    while (i < text.size()) {
+        boundaries.push_back(i);
+        const auto lead = static_cast<unsigned char>(text[i]);
+        uint32_t codepoint = 0;
+        size_t width = 0;
+        uint32_t minimum = 0;
+        if (lead <= 0x7F) { codepoint = lead; width = 1; minimum = 0; }
+        else if (lead >= 0xC2 && lead <= 0xDF) { codepoint = lead & 0x1F; width = 2; minimum = 0x80; }
+        else if (lead >= 0xE0 && lead <= 0xEF) { codepoint = lead & 0x0F; width = 3; minimum = 0x800; }
+        else if (lead >= 0xF0 && lead <= 0xF4) { codepoint = lead & 0x07; width = 4; minimum = 0x10000; }
+        else return false;
+        if (width > text.size() - i) return false;
+        for (size_t j = 1; j < width; ++j) {
+            const auto continuation = static_cast<unsigned char>(text[i + j]);
+            if ((continuation & 0xC0) != 0x80) return false;
+            codepoint = (codepoint << 6) | (continuation & 0x3F);
+        }
+        if (codepoint < minimum || codepoint > 0x10FFFF || (codepoint >= 0xD800 && codepoint <= 0xDFFF))
+            return false;
+        i += width;
+    }
+    boundaries.push_back(text.size());
+    return true;
+}
+
+std::vector<size_t> require_utf8_boundaries(const std::string& text, const char* function_name) {
+    std::vector<size_t> boundaries;
+    if (!utf8_boundaries(text, boundaries))
+        throw std::runtime_error(std::string(function_name) + "() expects valid UTF-8 text.");
+    return boundaries;
+}
+
+std::string encode_utf8(uint32_t codepoint) {
+    std::string result;
+    if (codepoint <= 0x7F) result.push_back(static_cast<char>(codepoint));
+    else if (codepoint <= 0x7FF) {
+        result.push_back(static_cast<char>(0xC0 | (codepoint >> 6)));
+        result.push_back(static_cast<char>(0x80 | (codepoint & 0x3F)));
+    } else if (codepoint <= 0xFFFF) {
+        result.push_back(static_cast<char>(0xE0 | (codepoint >> 12)));
+        result.push_back(static_cast<char>(0x80 | ((codepoint >> 6) & 0x3F)));
+        result.push_back(static_cast<char>(0x80 | (codepoint & 0x3F)));
+    } else {
+        result.push_back(static_cast<char>(0xF0 | (codepoint >> 18)));
+        result.push_back(static_cast<char>(0x80 | ((codepoint >> 12) & 0x3F)));
+        result.push_back(static_cast<char>(0x80 | ((codepoint >> 6) & 0x3F)));
+        result.push_back(static_cast<char>(0x80 | (codepoint & 0x3F)));
+    }
+    return result;
 }
 
 #if PNH_HAS_X86_AVX2_DISPATCH
@@ -647,6 +703,109 @@ MapPtr create_math_module() {
             throw std::runtime_error("math.clamp() requires finite inputs.");
         if (low > high) throw std::runtime_error("math.clamp() minimum cannot exceed maximum.");
         return Value(std::clamp(value, low, high));
+    }));
+
+    (*m)["asin"] = unary("asin", static_cast<double(*)(double)>(std::asin), false, false);
+    (*m)["acos"] = unary("acos", static_cast<double(*)(double)>(std::acos), false, false);
+    (*m)["atan"] = unary("atan", static_cast<double(*)(double)>(std::atan));
+    (*m)["sinh"] = unary("sinh", static_cast<double(*)(double)>(std::sinh));
+    (*m)["cosh"] = unary("cosh", static_cast<double(*)(double)>(std::cosh));
+    (*m)["tanh"] = unary("tanh", static_cast<double(*)(double)>(std::tanh));
+    (*m)["asinh"] = unary("asinh", static_cast<double(*)(double)>(std::asinh));
+    (*m)["acosh"] = Value(NativeFn([](const std::vector<Value>& args, const SourceLocation&) -> Value {
+        if (args.size() != 1) throw std::runtime_error("math.acosh() expects one number.");
+        const double x = val_as_double(args[0]);
+        if (!std::isfinite(x) || x < 1.0) throw std::runtime_error("math.acosh() requires a finite value >= 1.");
+        const double result = std::acosh(x);
+        if (!std::isfinite(result)) throw std::runtime_error("math.acosh() result is not finite.");
+        return Value(result);
+    }));
+    (*m)["atanh"] = Value(NativeFn([](const std::vector<Value>& args, const SourceLocation&) -> Value {
+        if (args.size() != 1) throw std::runtime_error("math.atanh() expects one number.");
+        const double x = val_as_double(args[0]);
+        if (!std::isfinite(x) || x <= -1.0 || x >= 1.0)
+            throw std::runtime_error("math.atanh() requires a finite value strictly between -1 and 1.");
+        return Value(std::atanh(x));
+    }));
+    (*m)["exp2"] = unary("exp2", static_cast<double(*)(double)>(std::exp2));
+    (*m)["log2"] = unary("log2", static_cast<double(*)(double)>(std::log2), true);
+    (*m)["cbrt"] = unary("cbrt", static_cast<double(*)(double)>(std::cbrt));
+    (*m)["trunc"] = unary("trunc", static_cast<double(*)(double)>(std::trunc));
+    (*m)["degrees"] = unary("degrees", [](double x) { return x * (180.0 / 3.14159265358979323846); });
+    (*m)["radians"] = unary("radians", [](double x) { return x * (3.14159265358979323846 / 180.0); });
+    (*m)["is_finite"] = Value(NativeFn([](const std::vector<Value>& args, const SourceLocation&) -> Value {
+        if (args.size() != 1) throw std::runtime_error("math.is_finite() expects one number.");
+        return Value(std::isfinite(val_as_double(args[0])));
+    }));
+    (*m)["is_nan"] = Value(NativeFn([](const std::vector<Value>& args, const SourceLocation&) -> Value {
+        if (args.size() != 1) throw std::runtime_error("math.is_nan() expects one number.");
+        return Value(std::isnan(val_as_double(args[0])));
+    }));
+    (*m)["is_integer"] = Value(NativeFn([](const std::vector<Value>& args, const SourceLocation&) -> Value {
+        if (args.size() != 1) throw std::runtime_error("math.is_integer() expects one number.");
+        const double value = val_as_double(args[0]);
+        return Value(std::isfinite(value) && std::trunc(value) == value);
+    }));
+
+    (*m)["atan2"] = Value(NativeFn([](const std::vector<Value>& args, const SourceLocation&) -> Value {
+        if (args.size() != 2) throw std::runtime_error("math.atan2(y, x) expects two numbers.");
+        const double y = val_as_double(args[0]), x = val_as_double(args[1]);
+        if (!std::isfinite(x) || !std::isfinite(y)) throw std::runtime_error("math.atan2() requires finite inputs.");
+        return Value(std::atan2(y, x));
+    }));
+    (*m)["hypot"] = Value(NativeFn([](const std::vector<Value>& args, const SourceLocation&) -> Value {
+        if (args.size() != 2) throw std::runtime_error("math.hypot(x, y) expects two numbers.");
+        const double x = val_as_double(args[0]), y = val_as_double(args[1]);
+        if (!std::isfinite(x) || !std::isfinite(y)) throw std::runtime_error("math.hypot() requires finite inputs.");
+        const double result = std::hypot(x, y);
+        if (!std::isfinite(result)) throw std::runtime_error("math.hypot() result is not finite.");
+        return Value(result);
+    }));
+    (*m)["lerp"] = Value(NativeFn([](const std::vector<Value>& args, const SourceLocation&) -> Value {
+        if (args.size() != 3) throw std::runtime_error("math.lerp(start, end, amount) expects three numbers.");
+        const double start = val_as_double(args[0]), end = val_as_double(args[1]), amount = val_as_double(args[2]);
+        if (!std::isfinite(start) || !std::isfinite(end) || !std::isfinite(amount))
+            throw std::runtime_error("math.lerp() requires finite inputs.");
+        const double result = std::lerp(start, end, amount);
+        if (!std::isfinite(result)) throw std::runtime_error("math.lerp() result is not finite.");
+        return Value(result);
+    }));
+    (*m)["sign"] = Value(NativeFn([](const std::vector<Value>& args, const SourceLocation&) -> Value {
+        if (args.size() != 1) throw std::runtime_error("math.sign() expects one number.");
+        const double value = val_as_double(args[0]);
+        if (!std::isfinite(value)) throw std::runtime_error("math.sign() requires a finite number.");
+        return Value(static_cast<int64_t>((value > 0.0) - (value < 0.0)));
+    }));
+    (*m)["mod"] = Value(NativeFn([](const std::vector<Value>& args, const SourceLocation&) -> Value {
+        if (args.size() != 2) throw std::runtime_error("math.mod(a, b) expects two numbers.");
+        const double a = val_as_double(args[0]), b = val_as_double(args[1]);
+        if (!std::isfinite(a) || !std::isfinite(b) || b == 0.0)
+            throw std::runtime_error("math.mod() requires finite inputs and a non-zero divisor.");
+        const double result = std::fmod(a, b);
+        if (!std::isfinite(result)) throw std::runtime_error("math.mod() result is not finite.");
+        return Value(result);
+    }));
+    (*m)["round_to"] = Value(NativeFn([](const std::vector<Value>& args, const SourceLocation&) -> Value {
+        if (args.size() != 2 || !args[1].is_int())
+            throw std::runtime_error("math.round_to(value, digits) expects a number and an integer digit count.");
+        const double value = val_as_double(args[0]);
+        const int64_t digits = std::get<int64_t>(args[1].data);
+        if (!std::isfinite(value) || digits < -12 || digits > 12)
+            throw std::runtime_error("math.round_to() requires a finite value and digits in -12..12.");
+        const double scale = std::pow(10.0, static_cast<double>(digits));
+        const double result = std::round(value * scale) / scale;
+        if (!std::isfinite(result)) throw std::runtime_error("math.round_to() result is not finite.");
+        return Value(result);
+    }));
+    (*m)["distance"] = Value(NativeFn([](const std::vector<Value>& args, const SourceLocation&) -> Value {
+        if (args.size() != 4) throw std::runtime_error("math.distance(x1, y1, x2, y2) expects four numbers.");
+        const double x1 = val_as_double(args[0]), y1 = val_as_double(args[1]);
+        const double x2 = val_as_double(args[2]), y2 = val_as_double(args[3]);
+        if (!std::isfinite(x1) || !std::isfinite(y1) || !std::isfinite(x2) || !std::isfinite(y2))
+            throw std::runtime_error("math.distance() requires finite coordinates.");
+        const double result = std::hypot(x2 - x1, y2 - y1);
+        if (!std::isfinite(result)) throw std::runtime_error("math.distance() result is not finite.");
+        return Value(result);
     }));
     return m;
 }
@@ -1649,9 +1808,162 @@ MapPtr create_extra_module(const std::string& name) {
         if (!v.is_string()) throw std::runtime_error(std::string(f) + "() expects a string.");
         return std::get<std::string>(v.data);
     };
-    if (name == "text") {
+    if (name == "collections") {
+        constexpr size_t item_limit = 1'000'000;
+        const auto list_arg = [](const std::vector<Value>& a, size_t index, const char* fn) -> const std::vector<Value>& {
+            if (index >= a.size() || !std::holds_alternative<ListPtr>(a[index].data))
+                throw std::runtime_error(std::string("collections.") + fn + "() expects a list.");
+            const auto& ptr = std::get<ListPtr>(a[index].data);
+            if (!ptr) throw std::runtime_error(std::string("collections.") + fn + "() received an invalid list.");
+            return *ptr;
+        };
+        const auto scalar_equal = [](const Value& left, const Value& right) {
+            if (left.is_none() || right.is_none()) return left.is_none() && right.is_none();
+            if (left.is_bool() && right.is_bool()) return std::get<bool>(left.data) == std::get<bool>(right.data);
+            if (left.is_string() && right.is_string()) return std::get<std::string>(left.data) == std::get<std::string>(right.data);
+            if ((left.is_int() || left.is_float()) && (right.is_int() || right.is_float()))
+                return val_as_double(left) == val_as_double(right);
+            return false;
+        };
+        add("clone", [arity,list_arg](const auto& a,const auto&) {
+            arity(a,1,"collections.clone");
+            return Value(std::make_shared<std::vector<Value>>(list_arg(a,0,"clone")));
+        });
+        add("reverse", [arity,list_arg](const auto& a,const auto&) {
+            arity(a,1,"collections.reverse");
+            auto out = list_arg(a,0,"reverse");
+            std::reverse(out.begin(),out.end());
+            return Value(std::make_shared<std::vector<Value>>(std::move(out)));
+        });
+        add("concat", [arity,list_arg](const auto& a,const auto&) {
+            arity(a,2,"collections.concat");
+            const auto& left=list_arg(a,0,"concat"); const auto& right=list_arg(a,1,"concat");
+            if (right.size()>1'000'000-left.size()) throw std::runtime_error("collections.concat() exceeds the 1,000,000 item limit.");
+            auto out=left; out.insert(out.end(),right.begin(),right.end());
+            return Value(std::make_shared<std::vector<Value>>(std::move(out)));
+        });
+        add("first", [arity,list_arg](const auto& a,const auto&) {
+            arity(a,1,"collections.first"); const auto& values=list_arg(a,0,"first");
+            return values.empty()?Value():values.front();
+        });
+        add("last", [arity,list_arg](const auto& a,const auto&) {
+            arity(a,1,"collections.last"); const auto& values=list_arg(a,0,"last");
+            return values.empty()?Value():values.back();
+        });
+        add("take", [arity,list_arg](const auto& a,const auto&) {
+            arity(a,2,"collections.take"); const auto& values=list_arg(a,0,"take");
+            if(!a[1].is_int()||std::get<int64_t>(a[1].data)<0) throw std::runtime_error("collections.take() count must be a non-negative integer.");
+            const size_t count=std::min(values.size(),static_cast<size_t>(std::get<int64_t>(a[1].data)));
+            return Value(std::make_shared<std::vector<Value>>(values.begin(),values.begin()+static_cast<std::ptrdiff_t>(count)));
+        });
+        add("drop", [arity,list_arg](const auto& a,const auto&) {
+            arity(a,2,"collections.drop"); const auto& values=list_arg(a,0,"drop");
+            if(!a[1].is_int()||std::get<int64_t>(a[1].data)<0) throw std::runtime_error("collections.drop() count must be a non-negative integer.");
+            const size_t count=std::min(values.size(),static_cast<size_t>(std::get<int64_t>(a[1].data)));
+            return Value(std::make_shared<std::vector<Value>>(values.begin()+static_cast<std::ptrdiff_t>(count),values.end()));
+        });
+        add("contains", [arity,list_arg,scalar_equal](const auto& a,const auto&) {
+            arity(a,2,"collections.contains"); const auto& values=list_arg(a,0,"contains");
+            return Value(std::any_of(values.begin(),values.end(),[&](const Value& v){return scalar_equal(v,a[1]);}));
+        });
+        add("index_of", [arity,list_arg,scalar_equal](const auto& a,const auto&) {
+            arity(a,2,"collections.index_of"); const auto& values=list_arg(a,0,"index_of");
+            for(size_t i=0;i<values.size();++i) if(scalar_equal(values[i],a[1])) return Value(static_cast<int64_t>(i));
+            return Value(int64_t{-1});
+        });
+        add("count", [arity,list_arg,scalar_equal](const auto& a,const auto&) {
+            arity(a,2,"collections.count"); const auto& values=list_arg(a,0,"count");
+            return Value(static_cast<int64_t>(std::count_if(values.begin(),values.end(),[&](const Value& v){return scalar_equal(v,a[1]);})));
+        });
+        add("unique", [arity,list_arg](const auto& a,const auto&) {
+            arity(a,1,"collections.unique"); const auto& values=list_arg(a,0,"unique");
+            std::vector<Value> out; out.reserve(values.size()); std::unordered_map<std::string,bool> seen;
+            size_t complex_index=0;
+            for(const auto& value:values) {
+                std::string key;
+                if(value.is_none()) key="none";
+                else if(value.is_bool()) key=std::get<bool>(value.data)?"bool:1":"bool:0";
+                else if(value.is_string()) key="str:"+std::to_string(std::get<std::string>(value.data).size())+":"+std::get<std::string>(value.data);
+                else if(value.is_int()||value.is_float()) { std::ostringstream number; number<<"num:"<<std::setprecision(17)<<val_as_double(value); key=number.str(); }
+                else key="complex:"+std::to_string(complex_index++);
+                if(seen.emplace(std::move(key),true).second) out.push_back(value);
+            }
+            return Value(std::make_shared<std::vector<Value>>(std::move(out)));
+        });
+        add("sum", [arity,list_arg](const auto& a,const auto&) {
+            arity(a,1,"collections.sum"); const auto& values=list_arg(a,0,"sum"); double total=0.0;
+            for(const auto& value:values) { const double n=val_as_double(value); if(!std::isfinite(n)) throw std::runtime_error("collections.sum() requires finite numbers."); total+=n; }
+            if(!std::isfinite(total)) throw std::runtime_error("collections.sum() result is not finite.");
+            return Value(total);
+        });
+        add("mean", [arity,list_arg](const auto& a,const auto&) {
+            arity(a,1,"collections.mean"); const auto& values=list_arg(a,0,"mean");
+            if(values.empty()) throw std::runtime_error("collections.mean() does not accept an empty list.");
+            double total=0.0; for(const auto& value:values) { const double n=val_as_double(value); if(!std::isfinite(n)) throw std::runtime_error("collections.mean() requires finite numbers."); total+=n; }
+            const double result=total/static_cast<double>(values.size());
+            if(!std::isfinite(result)) throw std::runtime_error("collections.mean() result is not finite.");
+            return Value(result);
+        });
+        add("min", [arity,list_arg](const auto& a,const auto&) {
+            arity(a,1,"collections.min"); const auto& values=list_arg(a,0,"min");
+            if(values.empty()) throw std::runtime_error("collections.min() does not accept an empty list.");
+            double best=std::numeric_limits<double>::infinity(); for(const auto& value:values) { const double n=val_as_double(value); if(!std::isfinite(n)) throw std::runtime_error("collections.min() requires finite numbers."); best=std::min(best,n); }
+            return Value(best);
+        });
+        add("max", [arity,list_arg](const auto& a,const auto&) {
+            arity(a,1,"collections.max"); const auto& values=list_arg(a,0,"max");
+            if(values.empty()) throw std::runtime_error("collections.max() does not accept an empty list.");
+            double best=-std::numeric_limits<double>::infinity(); for(const auto& value:values) { const double n=val_as_double(value); if(!std::isfinite(n)) throw std::runtime_error("collections.max() requires finite numbers."); best=std::max(best,n); }
+            return Value(best);
+        });
+        add("sort_numeric", [arity,list_arg](const auto& a,const auto&) {
+            arity(a,1,"collections.sort_numeric"); const auto& values=list_arg(a,0,"sort_numeric");
+            std::vector<double> sorted; sorted.reserve(values.size());
+            for(const auto& value:values) { const double n=val_as_double(value); if(!std::isfinite(n)) throw std::runtime_error("collections.sort_numeric() requires finite numbers."); sorted.push_back(n); }
+            std::stable_sort(sorted.begin(),sorted.end());
+            std::vector<Value> out; out.reserve(sorted.size()); for(double n:sorted) out.emplace_back(n);
+            return Value(std::make_shared<std::vector<Value>>(std::move(out)));
+        });
+        add("chunk", [arity,list_arg](const auto& a,const auto&) {
+            arity(a,2,"collections.chunk"); const auto& values=list_arg(a,0,"chunk");
+            if(!a[1].is_int()||std::get<int64_t>(a[1].data)<1) throw std::runtime_error("collections.chunk() size must be a positive integer.");
+            const size_t width=static_cast<size_t>(std::get<int64_t>(a[1].data)); std::vector<Value> chunks;
+            for(size_t begin=0;begin<values.size();) { const size_t end=begin+std::min(width,values.size()-begin); chunks.emplace_back(std::make_shared<std::vector<Value>>(values.begin()+static_cast<std::ptrdiff_t>(begin),values.begin()+static_cast<std::ptrdiff_t>(end))); begin=end; }
+            return Value(std::make_shared<std::vector<Value>>(std::move(chunks)));
+        });
+        add("flatten", [arity,list_arg](const auto& a,const auto&) {
+            arity(a,1,"collections.flatten"); const auto& values=list_arg(a,0,"flatten"); std::vector<Value> out;
+            for(const auto& value:values) {
+                if(std::holds_alternative<ListPtr>(value.data)) {
+                    const auto& nested=std::get<ListPtr>(value.data); if(!nested) throw std::runtime_error("collections.flatten() found an invalid nested list.");
+                    if(nested->size()>item_limit-out.size()) throw std::runtime_error("collections.flatten() exceeds the 1,000,000 item limit.");
+                    out.insert(out.end(),nested->begin(),nested->end());
+                } else { if(out.size()>=item_limit) throw std::runtime_error("collections.flatten() exceeds the 1,000,000 item limit."); out.push_back(value); }
+            }
+            return Value(std::make_shared<std::vector<Value>>(std::move(out)));
+        });
+        add("enumerate", [arity,list_arg](const auto& a,const auto&) {
+            arity(a,1,"collections.enumerate"); const auto& values=list_arg(a,0,"enumerate"); std::vector<Value> out; out.reserve(values.size());
+            for(size_t i=0;i<values.size();++i) out.emplace_back(std::make_shared<std::vector<Value>>(std::vector<Value>{Value(static_cast<int64_t>(i)),values[i]}));
+            return Value(std::make_shared<std::vector<Value>>(std::move(out)));
+        });
+        add("zip", [arity,list_arg](const auto& a,const auto&) {
+            arity(a,2,"collections.zip"); const auto& left=list_arg(a,0,"zip"); const auto& right=list_arg(a,1,"zip");
+            const size_t count=std::min(left.size(),right.size()); std::vector<Value> out; out.reserve(count);
+            for(size_t i=0;i<count;++i) out.emplace_back(std::make_shared<std::vector<Value>>(std::vector<Value>{left[i],right[i]}));
+            return Value(std::make_shared<std::vector<Value>>(std::move(out)));
+        });
+    } else if (name == "text") {
         add("word_count", [arity,str](const auto& a,const auto&) { arity(a,1,"text.word_count"); std::istringstream in(str(a[0],"text.word_count")); size_t n=0; std::string w; while(in>>w) ++n; return Value(static_cast<int64_t>(n)); });
         add("split_lines", [arity,str](const auto& a,const auto&) { arity(a,1,"text.split_lines"); std::vector<Value> out; std::istringstream in(str(a[0],"text.split_lines")); std::string line; while(std::getline(in,line)) out.emplace_back(line); return Value(std::make_shared<std::vector<Value>>(std::move(out))); });
+        add("is_valid_utf8", [arity,str](const auto& a,const auto&) { arity(a,1,"text.is_valid_utf8"); std::vector<size_t> boundaries; return Value(utf8_boundaries(str(a[0],"text.is_valid_utf8"),boundaries)); });
+        add("char_count", [arity,str](const auto& a,const auto&) { arity(a,1,"text.char_count"); const auto& text=str(a[0],"text.char_count"); return Value(static_cast<int64_t>(require_utf8_boundaries(text,"text.char_count").size()-1)); });
+        add("split_chars", [arity,str](const auto& a,const auto&) { arity(a,1,"text.split_chars"); const auto& text=str(a[0],"text.split_chars"); const auto bounds=require_utf8_boundaries(text,"text.split_chars"); std::vector<Value> out; out.reserve(bounds.size()-1); for(size_t i=0;i+1<bounds.size();++i) out.emplace_back(text.substr(bounds[i],bounds[i+1]-bounds[i])); return Value(std::make_shared<std::vector<Value>>(std::move(out))); });
+        add("reverse", [arity,str](const auto& a,const auto&) { arity(a,1,"text.reverse"); const auto& text=str(a[0],"text.reverse"); const auto bounds=require_utf8_boundaries(text,"text.reverse"); std::string out; out.reserve(text.size()); for(size_t i=bounds.size()-1;i>0;--i) out.append(text,bounds[i-1],bounds[i]-bounds[i-1]); return Value(std::move(out)); });
+        add("char_at", [arity,str](const auto& a,const auto&) { arity(a,2,"text.char_at"); const auto& text=str(a[0],"text.char_at"); if(!a[1].is_int()) throw std::runtime_error("text.char_at() expects an integer index."); const auto bounds=require_utf8_boundaries(text,"text.char_at"); const int64_t count=static_cast<int64_t>(bounds.size()-1); int64_t index=std::get<int64_t>(a[1].data); if(index<0) index+=count; if(index<0||index>=count) throw std::runtime_error("text.char_at() index is out of range."); const size_t i=static_cast<size_t>(index); return Value(text.substr(bounds[i],bounds[i+1]-bounds[i])); });
+        add("slice", [arity,str](const auto& a,const auto&) { arity(a,3,"text.slice"); const auto& text=str(a[0],"text.slice"); if(!a[1].is_int()||!a[2].is_int()) throw std::runtime_error("text.slice() expects integer start and end indices."); const auto bounds=require_utf8_boundaries(text,"text.slice"); const int64_t count=static_cast<int64_t>(bounds.size()-1); auto normalize=[count](int64_t value) { if(value<0) value=std::max<int64_t>(0,count+value); return std::min<int64_t>(count,value); }; const int64_t begin=normalize(std::get<int64_t>(a[1].data)),end=normalize(std::get<int64_t>(a[2].data)); if(begin>=end) return Value(std::string()); const size_t byte_begin=bounds[static_cast<size_t>(begin)],byte_end=bounds[static_cast<size_t>(end)]; return Value(text.substr(byte_begin,byte_end-byte_begin)); });
+        add("codepoint_at", [arity,str](const auto& a,const auto&) { arity(a,2,"text.codepoint_at"); const auto& text=str(a[0],"text.codepoint_at"); if(!a[1].is_int()) throw std::runtime_error("text.codepoint_at() expects an integer index."); const auto bounds=require_utf8_boundaries(text,"text.codepoint_at"); const int64_t count=static_cast<int64_t>(bounds.size()-1); int64_t index=std::get<int64_t>(a[1].data); if(index<0) index+=count; if(index<0||index>=count) throw std::runtime_error("text.codepoint_at() index is out of range."); const size_t begin=bounds[static_cast<size_t>(index)],end=bounds[static_cast<size_t>(index+1)]; uint32_t cp=static_cast<unsigned char>(text[begin]); if(end-begin==1) return Value(static_cast<int64_t>(cp)); cp &= (end-begin==2 ? 0x1F : end-begin==3 ? 0x0F : 0x07); for(size_t pos=begin+1;pos<end;++pos) cp=(cp<<6)|(static_cast<unsigned char>(text[pos])&0x3F); return Value(static_cast<int64_t>(cp)); });
+        add("from_codepoint", [arity](const auto& a,const auto&) { arity(a,1,"text.from_codepoint"); if(!a[0].is_int()) throw std::runtime_error("text.from_codepoint() expects an integer code point."); const int64_t cp=std::get<int64_t>(a[0].data); if(cp<0||cp>0x10FFFF||(cp>=0xD800&&cp<=0xDFFF)) throw std::runtime_error("text.from_codepoint() expects a Unicode scalar value."); return Value(encode_utf8(static_cast<uint32_t>(cp))); });
     } else if (name == "path") {
         add("join", [arity,str](const auto& a,const auto&) { if(a.empty()) throw std::runtime_error("path.join() expects one or more strings."); std::filesystem::path p; for(const auto& v:a) p/=str(v,"path.join"); return Value(p.lexically_normal().string()); });
         add("name", [arity,str](const auto& a,const auto&) { arity(a,1,"path.name"); return Value(std::filesystem::path(str(a[0],"path.name")).filename().string()); });
@@ -1670,7 +1982,7 @@ MapPtr create_extra_module(const std::string& name) {
         add("unique", [arity](const auto& a,const auto&) { arity(a,1,"set.unique"); if(!std::holds_alternative<ListPtr>(a[0].data)) throw std::runtime_error("set.unique() expects a list."); std::vector<Value> o; std::unordered_map<std::string,bool> seen; for(const auto& x:*std::get<ListPtr>(a[0].data)) { const std::string key=x.type_name()+":"+x.to_string(); if(seen.emplace(key,true).second)o.push_back(x); } return Value(std::make_shared<std::vector<Value>>(std::move(o))); });
     } else if (name == "queue" || name == "stack") {
         add("create", [](const auto& a,const auto&) { if(!a.empty()) throw std::runtime_error("create() takes no arguments."); return Value(std::make_shared<std::vector<Value>>()); });
-        add(name=="queue"?"enqueue":"push", [arity](const auto& a,const auto&) { arity(a,2,"container.push"); if(!std::holds_alternative<ListPtr>(a[0].data)) throw std::runtime_error("container operation expects a list handle."); std::get<ListPtr>(a[0].data)->push_back(a[1]); return a[0]; });
+        add(name=="queue"?"enqueue":"push", [arity](const auto& a,const auto&) { arity(a,2,"container.push"); if(!std::holds_alternative<ListPtr>(a[0].data)) throw std::runtime_error("container operation expects a list handle."); const auto& list=std::get<ListPtr>(a[0].data); if(!list) throw std::runtime_error("container operation received an invalid list handle."); if(list->size()>=1000000) throw std::runtime_error("Collection item limit exceeded (1,000,000 items)."); list->push_back(a[1]); return a[0]; });
         add(name=="queue"?"dequeue":"pop", [arity,name](const auto& a,const auto&) { arity(a,1,"container.pop"); if(!std::holds_alternative<ListPtr>(a[0].data)) throw std::runtime_error("container operation expects a list handle."); auto& v=*std::get<ListPtr>(a[0].data); if(v.empty()) return Value(); Value r=name=="queue"?v.front():v.back(); if(name=="queue")v.erase(v.begin());else v.pop_back(); return r; });
     } else if (name == "log") {
         add("info", [](const auto& a,const auto&) { for(size_t i=0;i<a.size();++i){if(i)std::cout<<" ";std::cout<<a[i].to_string();} std::cout<<"\n"; return Value(); });
@@ -1819,7 +2131,7 @@ bool register_builtin_module(const std::string& module_path,
         env->define("web", Value(create_web_module()), false);
         return true;
     }
-    static const char* extras[] = {"json","csv","time","uuid","base64","url","hash","regex","path","env","log","validate","text","data","set","queue","stack","buffer","compress"};
+    static const char* extras[] = {"json","csv","time","uuid","base64","url","hash","regex","path","env","log","validate","text","data","collections","set","queue","stack","buffer","compress"};
     for (const char* name : extras) if (module_path == name) { env->define(name, Value(create_extra_module(name)), false); return true; }
     return false;
 }

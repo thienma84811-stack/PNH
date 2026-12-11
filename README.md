@@ -2,20 +2,27 @@
 
 **A small experimental language for exploring CPU-based data and numerical computing.** PNH is an alpha project: its compiler and runtime are written in C++20, and several modules currently work only in the interpreter. It is a learning and experimentation project, not yet a production-ready or independently verified high-performance alternative.
 
-🌐 **Project page:** [PNH language](https://thienma84811-stack.github.io/PNH/) · [Publishing setup](docs/PUBLISHING.md) · **Start here:** [Vietnamese](docs/GETTING_STARTED.md) · [English](docs/GETTING_STARTED.en.md) · **Contribute:** [CONTRIBUTING.md](CONTRIBUTING.md) · [Growth plan](docs/GROWTH_PLAN.md)
+🌐 **Project page:** [PNH language](https://thienma84811-stack.github.io/PNH/) · **Start here:** [Vietnamese](docs/GETTING_STARTED.md) · [English](docs/GETTING_STARTED.en.md) · **Share PNH:** [ready-to-post introduction](docs/SHARE.md)
 
 **Guides:** [Getting started (English)](docs/GETTING_STARTED.en.md) · [Hướng dẫn bắt đầu (Tiếng Việt)](docs/GETTING_STARTED.md) · [Syntax proposal (English)](docs/SYNTAX_PROPOSAL.en.md) · [Đề xuất cú pháp (Tiếng Việt)](docs/SYNTAX_PROPOSAL.md)
 
 ## New to PNH?
 
-Start with the [Vietnamese guide](docs/GETTING_STARTED.md) or [English guide](docs/GETTING_STARTED.en.md). In short: write instructions in a `.pnh` file, then use `pnh run your_file.pnh` to execute it. For example:
+Want to try PNH? On Windows, install PowerShell and `g++` (for example, through MSYS2 UCRT64), then open this repository in PowerShell and run:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\build.ps1
+.\build\pnh.exe run examples\hello.pnh
+```
+
+The first command builds PNH; the second runs a sample program. Follow the [Vietnamese guide](docs/GETTING_STARTED.md) or [English guide](docs/GETTING_STARTED.en.md) for setup help. You can also start by reading a small program:
 
 ```pnh
 name = "Lan"
 print("Hello, {name}!")
 ```
 
-Here, `name` stores text and `print` displays it. The guides explain how to build the runner and introduce variables and functions step by step.
+Here, `name` stores text and `print` displays it. The guides explain variables and functions step by step.
 
 ## What is PNH?
 
@@ -26,6 +33,8 @@ PNH is an experimental, general-purpose programming language. Its current focus 
 PNH was founded by **ThienLe (14)**, who is developing it as an independent experimental programming-language project.
 
 > **Status: alpha.** PNH is not self-hosting. The production compiler, interpreter, VM, and host modules are written in C++. Some language features are prototypes or interpreter-only. This repository does not currently establish that PNH is faster than C++, Python, or Rust.
+
+New users are welcome to try the examples and report confusing setup steps or reproducible bugs through [GitHub Issues](https://github.com/thienma84811-stack/PNH/issues/new/choose).
 
 ## Build on Windows
 
@@ -64,7 +73,7 @@ powershell -ExecutionPolicy Bypass -File .\verify.ps1
 ```
 
 `pnh run file.pnh` tries bytecode compilation and execution, then falls back to the tree-walking interpreter if bytecode compilation fails. Use `--interp` to select the interpreter directly. Bytecode (`.pnhc`) is executed by the PNH VM; it still requires the PNH executable.
-New bytecode files use format v2. The current VM can also load format v1 files; older PNH executables cannot run v2 files.
+New bytecode files use format v2 with explicit little-endian numeric fields. The current VM can also load format v1 files; older PNH executables cannot run v2 files. The format has no stable ABI guarantee.
 
 ## What is implemented
 
@@ -81,13 +90,15 @@ New bytecode files use format v2. The current VM can also load format v1 files; 
 Try the declaration forms in `examples/declarations.pnh` after building the compiler.
 The `color` and `image` modules are general drawing tools: set colors and dimensions with variables, then combine filled and outlined rectangles and circles, triangles, arbitrary polygons, and lines into your own pictures. Images can also be cropped, resized with nearest-neighbor sampling, and composited with `image.blit`. Try `pnh run examples/shape_gallery.pnh --interp` for shapes, `pnh run examples/image_composition.pnh --interp` for reusable image parts, or `pnh run examples/christmas_scene.pnh --interp` as one themed example. The examples save PPM images under `build/`.
 
-The built-in `random` module provides seeded random values, integer ranges, choice, shuffle, and sampling. The `stats` module provides mean, median, population variance, standard deviation, minimum, maximum, and min-max normalization for numeric lists. Try `examples/stdlib_random_stats.pnh`. Both modules currently run through the interpreter.
+The built-in `math` module also includes inverse and hyperbolic trigonometry, angle conversion, `hypot`, `atan2`, `lerp`, coordinate distance, rounding, modulo, and number checks. The `collections` module adds list cloning, slicing by count, concatenation, flattening, chunking, enumeration, zipping, scalar search/count, numeric summaries, sorting, and stable uniqueness. These APIs currently run through the interpreter; see `examples/collections_math.pnh`.
 
-PNH also includes 19 additional interpreter modules: `json`, `csv`, `time`, `uuid`, `base64`, `url`, `hash`, `regex`, `path`, `env`, `log`, `validate`, `text`, `data`, `set`, `queue`, `stack`, `buffer`, and `compress`. Their current APIs are intentionally small: JSON stringification for primitive values, CSV row parsing, time helpers, UUID v4, Base64 encoding, URL component encoding, FNV-1a 64-bit hashing, regex matching, path helpers, environment reads, logging, basic type checks, text helpers, list batching, stable unique values, queue/stack operations, string byte length, and RLE string encoding. They are interpreter-only; JSON parsing and nested object serialization, Base64 decoding, and general-purpose file compression are not implemented yet.
+The `random` module provides seeded random values, integer ranges, choice, shuffle, and sampling. The `stats` module provides mean, median, population variance, standard deviation, minimum, maximum, and min-max normalization for numeric lists. Try `examples/stdlib_random_stats.pnh`. These modules currently run through the interpreter.
+
+PNH also includes 20 additional interpreter modules: `json`, `csv`, `time`, `uuid`, `base64`, `url`, `hash`, `regex`, `path`, `env`, `log`, `validate`, `text`, `data`, `collections`, `set`, `queue`, `stack`, `buffer`, and `compress`. Their APIs include JSON stringification for primitive values, CSV row parsing, time helpers, UUID v4, Base64 encoding, URL component encoding, FNV-1a 64-bit hashing, regex matching, path helpers, environment reads, logging, basic type checks, UTF-8 text operations, list batching and operations, stable unique values, queue/stack operations, string byte length, and RLE string encoding. The `text` module supports `is_valid_utf8`, `char_count`, `char_at`, `codepoint_at`, `slice`, `split_chars`, `reverse`, and `from_codepoint`; indexes count Unicode code points and accept negative offsets where applicable, not grapheme clusters (a displayed character can contain multiple code points). These modules are interpreter-only; JSON parsing and nested object serialization, Base64 decoding, and general-purpose file compression are not implemented yet. Try `examples/text_utf8.pnh` for Vietnamese text.
 
 `regex.is_match` uses the C++ standard backtracking regex engine, so its accepted inputs are deliberately restricted: patterns are limited to 256 bytes, input strings to 64 KiB, alternation and numeric backreferences are rejected, and a pattern may contain at most one quantifier. This reduces common pathological cases but is not a hard real-time guarantee; avoid using it on untrusted patterns.
 
-For typed variable examples, see `examples/typed_collections.pnh`. `examples/ai_variables_50.pnh` shows 50 variables for an AI-style numerical workflow, including experiment settings, typed lists and maps, tensors, and evaluation values. It demonstrates language building blocks and does not train a model.
+For typed variable examples, see `examples/typed_collections.pnh`. `examples/ai_variables_120.pnh` shows 120 variables for an AI-style numerical workflow, including experiment settings, typed lists and maps, tensors, and evaluation values. `examples/library_variables_500.pnh` has 500 declarations split evenly across the 20 additional standard-library modules (25 per module); it demonstrates their returned values and does not add these names to PNH's global scope. These examples demonstrate language building blocks and do not train a model.
 
 The runnable programs are in `examples/`. Non-runnable syntax sketches are kept separately in `drafts/` so they are not mistaken for working examples. Project status, known issues, design notes, and planned work are in [PROJECT_STATUS.md](PROJECT_STATUS.md), [KNOWN_ISSUES.md](KNOWN_ISSUES.md), [ARCHITECTURE.md](ARCHITECTURE.md), and [ROADMAP.md](ROADMAP.md). [TEST_REPORT.md](TEST_REPORT.md) separates the historical baseline from follow-up validation and lists each run's scope.
 

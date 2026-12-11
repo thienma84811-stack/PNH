@@ -1,6 +1,8 @@
 #include "bytecode_io.hpp"
+#include <bit>
 #include <fstream>
 #include <limits>
+#include <type_traits>
 
 namespace pnh {
 
@@ -17,12 +19,49 @@ constexpr unsigned int MAX_FUNCTION_NESTING = 128;
 
 template<typename T>
 void write_pod(std::ostream& out, const T& val) {
-    out.write(reinterpret_cast<const char*>(&val), sizeof(T));
+    if constexpr (std::is_integral_v<T>) {
+        using U = std::make_unsigned_t<T>;
+        U bits;
+        if constexpr (std::is_signed_v<T>) bits = std::bit_cast<U>(val);
+        else bits = val;
+        for (size_t i = 0; i < sizeof(T); ++i) {
+            out.put(static_cast<char>((bits >> (i * 8)) & U{0xFF}));
+        }
+    } else if constexpr (std::is_same_v<T, double>) {
+        static_assert(sizeof(double) == sizeof(uint64_t) && std::numeric_limits<double>::is_iec559,
+                      "PNH bytecode requires IEEE-754 64-bit doubles.");
+        write_pod(out, std::bit_cast<uint64_t>(val));
+    } else {
+        static_assert(std::is_integral_v<T> || std::is_same_v<T, double>,
+                      "Unsupported bytecode scalar type.");
+    }
 }
 
 template<typename T>
 bool read_pod(std::istream& in, T& val) {
-    return static_cast<bool>(in.read(reinterpret_cast<char*>(&val), sizeof(T)));
+    if constexpr (std::is_integral_v<T>) {
+        using U = std::make_unsigned_t<T>;
+        U bits = 0;
+        for (size_t i = 0; i < sizeof(T); ++i) {
+            const int byte = in.get();
+            if (byte == std::char_traits<char>::eof()) return false;
+            bits |= static_cast<U>(static_cast<unsigned char>(byte)) << (i * 8);
+        }
+        if constexpr (std::is_signed_v<T>) val = std::bit_cast<T>(bits);
+        else val = bits;
+        return true;
+    } else if constexpr (std::is_same_v<T, double>) {
+        uint64_t bits = 0;
+        if (!read_pod(in, bits)) return false;
+        static_assert(sizeof(double) == sizeof(uint64_t) && std::numeric_limits<double>::is_iec559,
+                      "PNH bytecode requires IEEE-754 64-bit doubles.");
+        val = std::bit_cast<double>(bits);
+        return true;
+    } else {
+        static_assert(std::is_integral_v<T> || std::is_same_v<T, double>,
+                      "Unsupported bytecode scalar type.");
+        return false;
+    }
 }
 
 void write_str(std::ostream& out, const std::string& s) {

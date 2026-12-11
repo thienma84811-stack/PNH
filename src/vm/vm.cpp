@@ -439,11 +439,13 @@ void VirtualMachine::register_builtins() {
     globals_["min"] = VMValue(VMNativeFn([numeric_extreme](const std::vector<VMValue>& args) { return numeric_extreme(args, true); }));
     globals_["max"] = VMValue(VMNativeFn([numeric_extreme](const std::vector<VMValue>& args) { return numeric_extreme(args, false); }));
 
-    globals_["push"] = VMValue(VMNativeFn([](const std::vector<VMValue>& args) -> VMValue {
+    globals_["push"] = VMValue(VMNativeFn([this](const std::vector<VMValue>& args) -> VMValue {
         if (args.size() != 2 || !std::holds_alternative<VMListPtr>(args[0].data))
             throw std::runtime_error("push(list, value) expects a list and a value.");
         const auto& list = std::get<VMListPtr>(args[0].data);
         if (!list) throw std::runtime_error("push() received an invalid list.");
+        if (list->size() >= limits_.max_collection_items)
+            throw std::runtime_error("Execution limit exceeded: collection item limit reached.");
         list->push_back(args[1]);
         return VMValue();
     }));
@@ -804,6 +806,8 @@ bool VirtualMachine::run(const FunctionProto& main_fn) {
             }
             case OpCode::BuildList: {
                 uint16_t count = read_u16(frame);
+                if (count > limits_.max_collection_items)
+                    throw std::runtime_error("Execution limit exceeded: collection item limit reached.");
                 auto vec = std::make_shared<std::vector<VMValue>>(count);
                 for (int i = static_cast<int>(count) - 1; i >= 0; --i) {
                     (*vec)[static_cast<size_t>(i)] = pop();
@@ -813,6 +817,8 @@ bool VirtualMachine::run(const FunctionProto& main_fn) {
             }
             case OpCode::BuildMap: {
                 uint16_t count = read_u16(frame);
+                if (count > limits_.max_collection_items)
+                    throw std::runtime_error("Execution limit exceeded: collection item limit reached.");
                 auto map = std::make_shared<std::unordered_map<std::string, VMValue>>();
                 std::vector<std::pair<VMValue, VMValue>> entries(count);
                 for (size_t i = count; i > 0; --i) {
@@ -869,7 +875,11 @@ bool VirtualMachine::run(const FunctionProto& main_fn) {
                     }
                     vec[static_cast<size_t>(index)] = value;
                 } else if (std::holds_alternative<VMMapPtr>(target.data)) {
-                    (*std::get<VMMapPtr>(target.data))[idx.to_string()] = value;
+                    auto& map = *std::get<VMMapPtr>(target.data);
+                    const std::string key = idx.to_string();
+                    if (!map.contains(key) && map.size() >= limits_.max_collection_items)
+                        throw std::runtime_error("Execution limit exceeded: collection item limit reached.");
+                    map[key] = value;
                 } else {
                     diag_.report("PNH-E313", {"<vm>", current_line(frame), 1}, "Value does not support indexed assignment.");
                     return false;
