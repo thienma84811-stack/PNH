@@ -1,0 +1,40 @@
+# Learn y = 2*x + 1 with batch gradient descent using scalar CPU operations.
+# This is a small machine-learning demo, not an automatic-differentiation API.
+var inputs: list<float> = [0.0, 1.0, 2.0, 3.0]
+var targets: list<float> = [1.0, 3.0, 5.0, 7.0]
+var weight: float = 0.0
+var bias: float = 0.0
+var learning_rate: float = 0.05
+var sample_count: int = len(inputs)
+var epochs: int = 200
+var initial_squared_error: float = 0.0
+
+for i in 0..sample_count:
+    var initial_error: float = bias - targets[i]
+    initial_squared_error += initial_error * initial_error
+var initial_mean_squared_error: float = initial_squared_error / sample_count
+
+for epoch in 0..epochs:
+    var weight_gradient: float = 0.0
+    var bias_gradient: float = 0.0
+
+    for i in 0..sample_count:
+        var prediction: float = weight * inputs[i] + bias
+        var error: float = prediction - targets[i]
+        weight_gradient += 2.0 * error * inputs[i] / sample_count
+        bias_gradient += 2.0 * error / sample_count
+
+    weight -= learning_rate * weight_gradient
+    bias -= learning_rate * bias_gradient
+
+var squared_error: float = 0.0
+for i in 0..sample_count:
+    var prediction: float = weight * inputs[i] + bias
+    var error: float = prediction - targets[i]
+    squared_error += error * error
+var mean_squared_error: float = squared_error / sample_count
+assert(mean_squared_error < initial_mean_squared_error, "Training should reduce mean squared error.")
+
+print("PNH linear regression trained on CPU")
+print("Learned weight: {weight} | bias: {bias}")
+print("Mean squared error: {initial_mean_squared_error} -> {mean_squared_error}")

@@ -61,5 +61,25 @@ print(double(4))  # in ra 8
 - Chạy bộ kiểm thử của dự án: `.\build\pnh_tests.exe`.
 - Đọc [đề xuất cú pháp](SYNTAX_PROPOSAL.md) khi đã quen với phần cơ bản.
 
+## 7. Thử tính toán tensor cho AI trên CPU
+
+PNH đang tập trung thử nghiệm tính toán số và các bước nền tảng cho AI trên CPU. Chạy ví dụ phân loại nhỏ:
+
+```powershell
+.\build\pnh.exe run examples\tiny_classifier.pnh
+```
+
+Ví dụ tạo tensor đầu vào và trọng số, tính `inputs @ weights`, đổi logits thành xác suất bằng softmax, rồi tính lớp dự đoán và loss. Đây chỉ là bước suy luận với trọng số có sẵn; PNH hiện chưa tự động tính gradient hoặc huấn luyện mô hình hoàn chỉnh. Mở [`examples/tiny_classifier.pnh`](../examples/tiny_classifier.pnh) để xem mã nguồn.
+
+Muốn xem một mô hình thật sự cập nhật trọng số, chạy ví dụ hồi quy tuyến tính:
+
+```powershell
+.\build\pnh.exe run examples\linear_regression_train.pnh
+```
+
+Chương trình học quan hệ `y = 2*x + 1` bằng batch gradient descent, vòng lặp và phép toán số thông thường của PNH. Gradient được viết tường minh trong ví dụ; đây chưa phải tính năng tự động đạo hàm.
+
+PNH cũng hỗ trợ cộng một tensor bias dạng `1 x N` vào từng hàng của một batch. Chạy [`examples/batch_linear_layer.pnh`](../examples/batch_linear_layer.pnh) để xem nhân ma trận, cộng bias dùng chung, ReLU, softmax và loss trong một lớp tuyến tính.
+
 Một số tính năng nâng cao chỉ chạy bằng interpreter, chưa chạy được trên bytecode VM. Hãy xem [tình trạng dự án](../PROJECT_STATUS.md) và từng ví dụ để biết giới hạn cụ thể. `pnh_tests.exe` kiểm tra dự án PNH, không phải bước bắt buộc để chạy chương trình của bạn.
 

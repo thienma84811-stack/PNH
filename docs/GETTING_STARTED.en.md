@@ -61,5 +61,25 @@ print(double(4))  # prints 8
 - Run the project's test suite: `.\build\pnh_tests.exe`.
 - Read the [syntax proposal](SYNTAX_PROPOSAL.en.md) after learning the basics.
 
+## 7. Try CPU tensor math for AI
+
+PNH is currently exploring CPU numerical computing and foundational AI workflows. Run this small classifier example:
+
+```powershell
+.\build\pnh.exe run examples\tiny_classifier.pnh
+```
+
+It creates input and weight tensors, calculates `inputs @ weights`, converts logits to probabilities with softmax, then calculates a predicted class and loss. This is inference with fixed weights only; PNH does not yet provide automatic differentiation or complete model training. Open [`examples/tiny_classifier.pnh`](../examples/tiny_classifier.pnh) to read the source.
+
+To see a model actually update its weights, run the linear-regression example:
+
+```powershell
+.\build\pnh.exe run examples\linear_regression_train.pnh
+```
+
+It learns `y = 2*x + 1` with batch gradient descent, loops, and ordinary PNH arithmetic. The example writes out the gradients explicitly; automatic differentiation is not implemented yet.
+
+PNH can also add a `1 x N` bias tensor to every row in a batch. Run [`examples/batch_linear_layer.pnh`](../examples/batch_linear_layer.pnh) to see matrix multiplication, shared-bias addition, ReLU, softmax, and loss in one linear layer.
+
 Some advanced features only run in the interpreter and are not supported by the bytecode VM yet. Check the [project status](../PROJECT_STATUS.md) and each example for specific limits. `pnh_tests.exe` checks the PNH project; it is not required to run your own programs.
 

@@ -13,7 +13,7 @@
 - **Built-in assertions:** `assert(condition)` and `assert(condition, "message")` work in the interpreter and VM; a false condition stops execution with a diagnostic.
 - **`.pnhc` Bytecode & VM (`src/vm/`):** Compiles source to binary bytecode and executes it on the PNH VM; the PNH executable/runtime is still required.
 - **Machine / Hardware Engine (`use machine`):** `machine.os()`, `machine.arch()`, `machine.cpu_cores()`, `machine.memory_mb()`, `machine.clock_ms()`.
-- **Numerical Tensor Module (`use tensor`):** `tensor.from`, `tensor.zeros`, `tensor.ones`, `tensor.relu`, `tensor.sum`, `tensor.shape`, native `@` matrix multiplication & `+` broadcast.
+- **Numerical Tensor Module (`use tensor`):** `tensor.from`, `tensor.zeros`, `tensor.ones`, `tensor.relu`, `tensor.sum`, `tensor.shape`, native `@` matrix multiplication, same-shape tensor `+`, and interpreter tensor `+` with a shared `1xN` bias row broadcast across a batch.
 - **Web / Networking Engine (`use web`):** Real Winsock2 HTTP/1.1 `web.serve_once(port, body)` and `web.get(host, port, path)`.
 - **File System (`use fs`):** `fs.read`, `fs.write`, `fs.exists`.
 - **Standard math (`use math`):** Scalar constants and an expanded set of arithmetic, angle, rounding, distance, trigonometric, and number-checking functions are implemented for the interpreter with domain and finite-value checks; VM native-module parity remains pending.
@@ -26,6 +26,7 @@
 
 ## Added since the historical baseline; verification varies by feature
 - **Tensor CPU execution:** `tensor.matmul` uses a cache-tiled sequential kernel for small operations and row-partitioned worker threads for large matrices; host benchmark is in `TEST_REPORT.md`.
+- **Batched tensor layers:** interpreter tensor addition can broadcast a `1xN` row across an `MxN` tensor, enabling a shared bias after matrix multiplication; see `examples/batch_linear_layer.pnh`. This operator remains interpreter-only.
 - **Tensor validation:** constructors reject negative, non-integer, and oversized dimensions; `tensor.from` validates rectangular numeric input.
 - **Explicit bindings:** `let` declares an immutable binding and `var` a mutable binding, both with optional type annotations and required initializers. Legacy inferred assignment declarations remain supported.
 - **Color and image prototype:** `color` supports RGB/hex conversion and blending. `image` supports in-memory RGB images, filled and outlined shapes, arbitrary polygons, image crop/resize/blit, lines, pixel access, filters, and PPM saving through the interpreter only; it has no PNG/JPEG codec or VM support yet. The drawing additions are not covered by the historical test report.

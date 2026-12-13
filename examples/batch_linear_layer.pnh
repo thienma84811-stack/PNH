@@ -1,0 +1,20 @@
+# A batched CPU linear layer with one shared bias row.
+# Tensor addition broadcasts a 1xN row across the input batch.
+use tensor
+
+var inputs: tensor = tensor.from([[0.2, 0.8], [0.6, 0.1]])
+var weights: tensor = tensor.from([[0.3, 0.7, 0.2], [0.5, 0.2, 0.9]])
+var bias: tensor = tensor.from([[0.1, -0.1, 0.0]])
+var targets: tensor = tensor.from([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]])
+
+var logits: tensor = (inputs @ weights) + bias
+var activated: tensor = tensor.relu(logits)
+var probabilities: tensor = tensor.softmax(activated)
+var predicted_classes: list<int> = tensor.argmax(activated)
+var loss: float = tensor.cross_entropy(activated, targets)
+
+print("Batched linear layer with shared bias")
+print("Logits: {tensor.to_list(logits)}")
+print("Probabilities: {tensor.to_list(probabilities)}")
+print("Predicted classes: {predicted_classes}")
+print("Cross-entropy loss: {loss}")

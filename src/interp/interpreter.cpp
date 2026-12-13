@@ -867,9 +867,12 @@ Value Interpreter::apply_binary(const std::string& op, const Value& l, const Val
             }
             return Value(std::move(out));
         }
-        if (op == "+" && a.rows == b.rows && a.cols == b.cols) {
+        if (op == "+" && ((a.rows == b.rows && a.cols == b.cols) ||
+                           (b.rows == 1 && b.cols == a.cols))) {
             auto out = std::make_shared<TensorVal>(a);
-            for (size_t i = 0; i < out->data.size(); ++i) out->data[i] += b.data[i];
+            const bool broadcast_row = b.rows == 1 && b.cols == a.cols && a.rows != 1;
+            for (size_t i = 0; i < out->data.size(); ++i)
+                out->data[i] += b.data[broadcast_row ? i % static_cast<size_t>(a.cols) : i];
             return Value(std::move(out));
         }
     }

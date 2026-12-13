@@ -125,7 +125,7 @@ Mục tiêu thiết kế là ngôn ngữ đa mục đích, với ưu tiên cho h
 
 | Tính năng | Vai trò / phạm vi | Trạng thái | Phụ thuộc | Phiên bản dự kiến | Bằng chứng / giới hạn |
 |---|---|---|---|---|---|
-| Tensor 2D | 2D tensors: constructors, shape, sum, mean, ReLU, transpose, list conversion, stable sigmoid/softmax, row-wise argmax, stable cross-entropy, MSE and MAE calculations, native CPU tiled matmul with row-parallel workers for large workloads; @ and tensor plus remain interpreter operations | Implemented (small scope) | C++ runtime, interpreter | Alpha | Tensor core tests and latest TEST_REPORT.md run |
+| Tensor 2D | 2D tensors: constructors, shape, sum, mean, ReLU, transpose, list conversion, stable sigmoid/softmax, row-wise argmax, stable cross-entropy, MSE and MAE calculations, native CPU tiled matmul with row-parallel workers for large workloads, same-shape tensor addition, and `1xN` bias-row broadcasting over an `MxN` batch; @ and tensor plus remain interpreter operations | Implemented (small scope) | C++ runtime, interpreter | Alpha | Tensor core tests and latest TEST_REPORT.md run; batch bias example added |
 | Tensor validation | Rectangular numeric inputs, dimensions, and finite softmax values are checked | In Progress | Tensor runtime | Unspecified | Core operations covered; broader invalid-shape testing remains incomplete |
 | N-dimensional arrays | Chỉ tensor 2D hiện thấy | Planned | Tensor redesign | Phase 5 | Roadmap |
 | Data processing | Chỉ phép toán tensor nhỏ; không có data frame/pipeline tổng quát | Proposed | Tensor/stdlib | Chưa xác định | Không thấy API tương ứng |

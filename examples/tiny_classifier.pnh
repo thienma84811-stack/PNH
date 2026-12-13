@@ -1,0 +1,21 @@
+# Tiny CPU classifier inference: two features, two output classes.
+# This demonstrates a forward pass only; it does not train the weights.
+use tensor
+use machine
+
+var inputs: tensor = tensor.from([[0.2, 0.8]])
+var weights: tensor = tensor.from([[0.3, 0.7], [0.5, 0.2]])
+var targets: tensor = tensor.from([[1.0, 0.0]])
+
+var logits: tensor = inputs @ weights
+var probabilities: tensor = tensor.softmax(logits)
+var predicted_class: int = tensor.argmax(logits)
+var loss: float = tensor.cross_entropy(logits, targets)
+var cpu_cores: int = machine.cpu_cores()
+
+print("PNH tiny classifier (CPU inference)")
+print("CPU cores available: {cpu_cores}")
+print("Logits: {tensor.to_list(logits)}")
+print("Class probabilities: {tensor.to_list(probabilities)}")
+print("Predicted class: {predicted_class}")
+print("Cross-entropy loss: {loss}")

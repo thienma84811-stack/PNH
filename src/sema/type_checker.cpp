@@ -376,6 +376,9 @@ std::string TypeChecker::infer_expr(const ExprPtr& expr) {
             b->op == ">" || b->op == ">=" || b->op == "and" || b->op == "or") {
             return "bool";
         }
+        if ((b->op == "@" || b->op == "+") && l == "tensor" && r == "tensor") {
+            return "tensor";
+        }
         if (b->op == "+" && (l == "str" || r == "str")) {
             if (l != "any" && r != "any" && l != r) {
                 diag_.report("PNH-E209", b->loc,
